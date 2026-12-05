@@ -69,7 +69,13 @@ func (f *feedFakeRepo) ListLatestPage(_ context.Context, cursor *domfeed.Cursor,
 				continue
 			}
 		}
-		result = append(result, entry)
+		item := *entry
+		item.Creator = domfeed.CreatorSummary{UserID: entry.CreatorID}
+		if profile := f.profiles[entry.CreatorID]; profile != nil {
+			item.Creator.Nickname = profile.Nickname
+			item.Creator.AvatarURL = profile.AvatarURL
+		}
+		result = append(result, &item)
 		if len(result) == limit {
 			break
 		}
@@ -420,8 +426,8 @@ func TestFeedEnrichesCreatorProfile(t *testing.T) {
 			t.Fatalf("读者已关注作者，应回显 Following=true: %+v", item.Creator)
 		}
 	}
-	if repo.profileCalls != 1 || repo.followCalls != 1 {
-		t.Fatalf("作者资料与关注态应各批量查询一次: profile=%d follow=%d", repo.profileCalls, repo.followCalls)
+	if repo.profileCalls != 0 || repo.followCalls != 1 {
+		t.Fatalf("latest 应复用随页加载的作者资料并批量查询关注态: profile=%d follow=%d", repo.profileCalls, repo.followCalls)
 	}
 
 	anonymous, err := svc.GetFeed(ctx, &appfeed.FeedRequest{Scene: "latest", Limit: 3})

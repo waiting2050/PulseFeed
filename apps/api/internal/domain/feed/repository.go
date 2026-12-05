@@ -5,7 +5,7 @@ import "context"
 
 // Repository 描述 feed 的读取能力，由 infra 层实现。
 type Repository interface {
-	// ListLatestPage 按 (published_at, id) 严格递减返回可见 clip 条目（含计数），
+	// ListLatestPage 按 (published_at, id) 严格递减返回可见 clip 条目，包含计数和公开作者资料，
 	// cursor 为 nil 表示首页；limit 由调用方按页大小 +1 传入以判定是否还有下一页。
 	ListLatestPage(ctx context.Context, cursor *Cursor, limit int) ([]*FeedEntry, error)
 	// ListFollowingPage 按同一复合游标返回读者关注创作者的可见 clip 条目（含计数），
