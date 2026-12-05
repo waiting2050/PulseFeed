@@ -14,6 +14,7 @@ import (
 
 	appfeed "pulsefeed/internal/application/feed"
 	domfeed "pulsefeed/internal/domain/feed"
+	infraaccount "pulsefeed/internal/infra/persistence/account"
 	infrafeed "pulsefeed/internal/infra/persistence/feed"
 )
 
@@ -28,9 +29,18 @@ func TestLatestPaginationCursorBoundary(t *testing.T) {
 	}
 
 	// 按时间递增写入 7 条可见 clip，期望读取顺序为倒序。
+	const creatorID, creatorWithoutProfile = 9002, 9003
+	profile := infraaccount.UserProfileModel{UserID: creatorID, Nickname: "分页作者", AvatarURL: "/avatar.png"}
+	if err := testDB.Create(&profile).Error; err != nil {
+		t.Fatalf("写入作者资料失败: %v", err)
+	}
 	idsAsc := make([]int64, 0, len(offsets))
 	for i, offset := range offsets {
-		idsAsc = append(idsAsc, seedClip(t, 9002, fmt.Sprintf("it-page-%02d", i), base.Add(offset), 1))
+		author := int64(creatorID)
+		if i == 0 {
+			author = creatorWithoutProfile
+		}
+		idsAsc = append(idsAsc, seedClip(t, author, fmt.Sprintf("it-page-%02d", i), base.Add(offset), 1))
 	}
 	// 一条时间更新但已删除的 clip，必须被分页排除。
 	seedClip(t, 9002, "it-page-deleted", base.Add(4*time.Minute), 2)
@@ -64,6 +74,16 @@ func TestLatestPaginationCursorBoundary(t *testing.T) {
 
 		pageIDs := make([]int64, 0, len(result.Items))
 		for _, item := range result.Items {
+			switch item.CreatorID {
+			case creatorID:
+				if item.Creator.UserID != creatorID || item.Creator.Nickname != profile.Nickname || item.Creator.AvatarURL != profile.AvatarURL {
+					t.Fatalf("联表结果缺少公开作者资料: %+v", item.Creator)
+				}
+			case creatorWithoutProfile:
+				if item.Creator.UserID != creatorWithoutProfile || item.Creator.Nickname != "" || item.Creator.AvatarURL != "" {
+					t.Fatalf("无资料的作者应保留 ID 与空展示字段: %+v", item.Creator)
+				}
+			}
 			if seen[item.ClipID] {
 				t.Fatalf("第 %d 页出现重复 clip %d", page, item.ClipID)
 			}
