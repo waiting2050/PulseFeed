@@ -264,6 +264,23 @@ func (r *Repository) CreateComment(ctx context.Context, comment *dominteraction.
 			Status:         dominteraction.CommentStatusVisible,
 			IdempotencyKey: idempotencyKeyPtr(idempotencyKey),
 		}
+		if comment.ReplyToCommentID > 0 {
+			var target CommentModel
+			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id = ? AND clip_id = ? AND status = ?", comment.ReplyToCommentID, comment.ClipID, dominteraction.CommentStatusVisible).
+				Take(&target).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return dominteraction.ErrCommentNotFound
+			}
+			if err != nil {
+				return err
+			}
+			model.ReplyToCommentID = target.ID
+			model.RootCommentID = target.RootCommentID
+			if model.RootCommentID == 0 {
+				model.RootCommentID = target.ID
+			}
+		}
 		if err := tx.Create(&model).Error; err != nil {
 			if isDuplicateKeyError(err) {
 				// 并发同键插入：回读既有评论，计数保持不变。
@@ -296,12 +313,27 @@ func (r *Repository) CreateComment(ctx context.Context, comment *dominteraction.
 	return saved, count, nil
 }
 
-// DeleteComment 软删除评论并递减 comment_count；重复删除幂等返回当前结果。
+// DeleteComment 软删除评论；删除顶级评论时一并隐藏整个评论串。
 func (r *Repository) DeleteComment(ctx context.Context, requesterID, commentID int64) (*dominteraction.DeletedComment, error) {
 	result := &dominteraction.DeletedComment{CommentID: commentID}
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var location CommentModel
+		err := tx.Select("clip_id").Where("id = ?", commentID).Take(&location).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return dominteraction.ErrCommentNotFound
+		}
+		if err != nil {
+			return err
+		}
+		// 创建与删除都先锁作品，避免删评论串时插入新回复。
+		var clip infraclip.ClipModel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "creator_id").Where("id = ?", location.ClipID).Take(&clip).Error; err != nil &&
+			!errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 		var model CommentModel
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", commentID).Take(&model).Error
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", commentID).Take(&model).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return dominteraction.ErrCommentNotFound
 		}
@@ -310,11 +342,6 @@ func (r *Repository) DeleteComment(ctx context.Context, requesterID, commentID i
 		}
 
 		// 权限：评论作者本人或所属 clip 的创作者可删除。
-		var clip infraclip.ClipModel
-		if err := tx.Select("id", "creator_id").Where("id = ?", model.ClipID).Take(&clip).Error; err != nil &&
-			!errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
 		if model.UserID != requesterID && clip.CreatorID != requesterID {
 			return dominteraction.ErrCommentPermissionDenied
 		}
@@ -334,9 +361,17 @@ func (r *Repository) DeleteComment(ctx context.Context, requesterID, commentID i
 			Update("status", dominteraction.CommentStatusDeleted).Error; err != nil {
 			return err
 		}
-		if stats.CommentCount > 0 {
-			stats.CommentCount--
+		deletedCount := int64(1)
+		if model.RootCommentID == 0 {
+			deletedReplies := tx.Model(&CommentModel{}).
+				Where("clip_id = ? AND root_comment_id = ? AND status = ?", model.ClipID, model.ID, dominteraction.CommentStatusVisible).
+				Update("status", dominteraction.CommentStatusDeleted)
+			if deletedReplies.Error != nil {
+				return deletedReplies.Error
+			}
+			deletedCount += deletedReplies.RowsAffected
 		}
+		stats.CommentCount = max(0, stats.CommentCount-deletedCount)
 		if err := tx.Model(&infraclip.ClipStatsModel{}).Where("clip_id = ?", stats.ClipID).
 			UpdateColumn("comment_count", stats.CommentCount).Error; err != nil {
 			return err
@@ -351,14 +386,17 @@ func (r *Repository) DeleteComment(ctx context.Context, requesterID, commentID i
 	return result, nil
 }
 
-// ListComments 按 (created_at, id) 严格递减返回可见评论，联查资料表补昵称与头像。
-func (r *Repository) ListComments(ctx context.Context, clipID int64, cursor *dominteraction.CommentCursor, limit int) ([]*dominteraction.Comment, error) {
+// ListComments 按 (created_at, id) 递减分页，rootCommentID 为 0 时读取顶级评论。
+func (r *Repository) ListComments(ctx context.Context, clipID, rootCommentID int64, cursor *dominteraction.CommentCursor, limit int) ([]*dominteraction.Comment, error) {
 	query := r.db.WithContext(ctx).
 		Table("pf_comments AS c").
 		Select("c.id, c.clip_id, c.user_id, c.content, c.status, c.created_at, "+
-			"p.nickname AS nickname, p.avatar_url AS avatar_url").
+			"c.root_comment_id, c.reply_to_comment_id, p.nickname AS nickname, p.avatar_url AS avatar_url, "+
+			"COALESCE(target.user_id, 0) AS reply_to_user_id, COALESCE(recipient.nickname, '') AS reply_to_nickname").
 		Joins("LEFT JOIN pf_user_profiles p ON p.user_id = c.user_id").
-		Where("c.clip_id = ? AND c.status = ?", clipID, dominteraction.CommentStatusVisible)
+		Joins("LEFT JOIN pf_comments target ON target.id = c.reply_to_comment_id").
+		Joins("LEFT JOIN pf_user_profiles recipient ON recipient.user_id = target.user_id").
+		Where("c.clip_id = ? AND c.root_comment_id = ? AND c.status = ?", clipID, rootCommentID, dominteraction.CommentStatusVisible)
 	if cursor != nil {
 		query = query.Where(
 			"c.created_at < ? OR (c.created_at = ? AND c.id < ?)",
@@ -374,29 +412,67 @@ func (r *Repository) ListComments(ctx context.Context, clipID int64, cursor *dom
 	comments := make([]*dominteraction.Comment, 0, len(rows))
 	for i := range rows {
 		comments = append(comments, &dominteraction.Comment{
-			ID:        rows[i].ID,
-			ClipID:    rows[i].ClipID,
-			UserID:    rows[i].UserID,
-			Nickname:  rows[i].Nickname,
-			AvatarURL: rows[i].AvatarURL,
-			Content:   rows[i].Content,
-			Status:    rows[i].Status,
-			CreatedAt: rows[i].CreatedAt,
+			ID:               rows[i].ID,
+			ClipID:           rows[i].ClipID,
+			UserID:           rows[i].UserID,
+			Nickname:         rows[i].Nickname,
+			AvatarURL:        rows[i].AvatarURL,
+			Content:          rows[i].Content,
+			Status:           rows[i].Status,
+			CreatedAt:        rows[i].CreatedAt,
+			RootCommentID:    rows[i].RootCommentID,
+			ReplyToCommentID: rows[i].ReplyToCommentID,
+			ReplyToUserID:    rows[i].ReplyToUserID,
+			ReplyToNickname:  rows[i].ReplyToNickname,
 		})
+	}
+	if rootCommentID == 0 && len(comments) > 0 {
+		if err := r.fillReplyCounts(ctx, clipID, comments); err != nil {
+			return nil, err
+		}
 	}
 	return comments, nil
 }
 
+func (r *Repository) fillReplyCounts(ctx context.Context, clipID int64, roots []*dominteraction.Comment) error {
+	rootIDs := make([]int64, 0, len(roots))
+	for _, root := range roots {
+		rootIDs = append(rootIDs, root.ID)
+	}
+	var counts []struct {
+		RootCommentID int64
+		ReplyCount    int64
+	}
+	if err := r.db.WithContext(ctx).Model(&CommentModel{}).
+		Select("root_comment_id, COUNT(*) AS reply_count").
+		Where("clip_id = ? AND root_comment_id IN ? AND status = ?", clipID, rootIDs, dominteraction.CommentStatusVisible).
+		Group("root_comment_id").Scan(&counts).Error; err != nil {
+		return err
+	}
+	byRoot := make(map[int64]int64, len(counts))
+	for _, count := range counts {
+		byRoot[count.RootCommentID] = count.ReplyCount
+	}
+	for _, root := range roots {
+		root.ReplyCount = byRoot[root.ID]
+	}
+	return nil
+}
+
 // commentRow 是评论列表联查结果的行映射。
 type commentRow struct {
-	ID        int64
-	ClipID    int64
-	UserID    int64
-	Content   string
-	Status    int
-	CreatedAt time.Time
-	Nickname  string
-	AvatarURL string
+	ID               int64
+	ClipID           int64
+	UserID           int64
+	Content          string
+	Status           int
+	CreatedAt        time.Time
+	Nickname         string
+	AvatarURL        string
+	RootCommentID    int64
+	ReplyToCommentID int64
+	ReplyToUserID    int64
+	ReplyToNickname  string
 }
 
 // lockPublishedClip 以 FOR UPDATE 锁定 clip 行并校验其存在且为发布态。
@@ -492,22 +568,33 @@ func readStats(tx *gorm.DB, clipID int64) (int64, int64, error) {
 // fillProfile 为评论补充作者昵称与头像；资料缺失时保留空值，不影响评论写入。
 func fillProfile(tx *gorm.DB, comment *dominteraction.Comment) {
 	var profile infraaccount.UserProfileModel
-	if err := tx.Where("user_id = ?", comment.UserID).Take(&profile).Error; err != nil {
-		return
+	if err := tx.Where("user_id = ?", comment.UserID).Take(&profile).Error; err == nil {
+		comment.Nickname = profile.Nickname
+		comment.AvatarURL = profile.AvatarURL
 	}
-	comment.Nickname = profile.Nickname
-	comment.AvatarURL = profile.AvatarURL
+	if comment.ReplyToCommentID > 0 {
+		var target commentRow
+		if err := tx.Table("pf_comments AS target").
+			Select("target.user_id AS reply_to_user_id, COALESCE(recipient.nickname, '') AS reply_to_nickname").
+			Joins("LEFT JOIN pf_user_profiles recipient ON recipient.user_id = target.user_id").
+			Where("target.id = ?", comment.ReplyToCommentID).Take(&target).Error; err == nil {
+			comment.ReplyToUserID = target.ReplyToUserID
+			comment.ReplyToNickname = target.ReplyToNickname
+		}
+	}
 }
 
 // toComment 将 GORM 模型转换为领域评论实体。
 func toComment(m *CommentModel) *dominteraction.Comment {
 	return &dominteraction.Comment{
-		ID:        m.ID,
-		ClipID:    m.ClipID,
-		UserID:    m.UserID,
-		Content:   m.Content,
-		Status:    m.Status,
-		CreatedAt: m.CreatedAt,
+		ID:               m.ID,
+		ClipID:           m.ClipID,
+		UserID:           m.UserID,
+		Content:          m.Content,
+		Status:           m.Status,
+		CreatedAt:        m.CreatedAt,
+		RootCommentID:    m.RootCommentID,
+		ReplyToCommentID: m.ReplyToCommentID,
 	}
 }
 

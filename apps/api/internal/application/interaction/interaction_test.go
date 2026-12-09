@@ -196,7 +196,7 @@ func (f *interactionFake) DeleteComment(_ context.Context, requesterID, commentI
 }
 
 // ListComments 内存实现：按 (created_at, id) 严格递减返回可见评论。
-func (f *interactionFake) ListComments(_ context.Context, clipID int64, cursor *dominteraction.CommentCursor, limit int) ([]*dominteraction.Comment, error) {
+func (f *interactionFake) ListComments(_ context.Context, clipID, rootCommentID int64, cursor *dominteraction.CommentCursor, limit int) ([]*dominteraction.Comment, error) {
 	visible := make([]*dominteraction.Comment, 0, len(f.comments))
 	for _, comment := range f.comments {
 		if comment.ClipID == clipID && comment.Status == dominteraction.CommentStatusVisible {

@@ -128,7 +128,7 @@ func (h *Handler) CreateComment(c *gin.Context) {
 		return
 	}
 
-	comment, count, err := h.service.CreateComment(c.Request.Context(), userID, clipID, req.Content, key)
+	comment, count, err := h.service.CreateCommentWithReply(c.Request.Context(), userID, clipID, req.Content, key, req.ReplyToCommentID)
 	if err != nil {
 		mapError(c, err)
 		return
@@ -155,7 +155,16 @@ func (h *Handler) ListComments(c *gin.Context) {
 		limit = parsed
 	}
 
-	result, err := h.service.ListComments(c.Request.Context(), clipID, c.Query("cursor"), limit)
+	var rootCommentID int64
+	if raw := c.Query("root_comment_id"); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			fail(c, http.StatusBadRequest, "非法的 root_comment_id")
+			return
+		}
+		rootCommentID = parsed
+	}
+	result, err := h.service.ListCommentPage(c.Request.Context(), clipID, rootCommentID, c.Query("cursor"), limit)
 	if err != nil {
 		mapError(c, err)
 		return
@@ -198,13 +207,18 @@ func (h *Handler) DeleteComment(c *gin.Context) {
 // toCommentResponse 将领域评论转换为传输层响应。
 func toCommentResponse(comment *dominteraction.Comment) commentResponse {
 	return commentResponse{
-		ID:        comment.ID,
-		ClipID:    comment.ClipID,
-		UserID:    comment.UserID,
-		Nickname:  comment.Nickname,
-		AvatarURL: comment.AvatarURL,
-		Content:   comment.Content,
-		CreatedAt: comment.CreatedAt,
+		ID:               comment.ID,
+		ClipID:           comment.ClipID,
+		UserID:           comment.UserID,
+		Nickname:         comment.Nickname,
+		AvatarURL:        comment.AvatarURL,
+		Content:          comment.Content,
+		CreatedAt:        comment.CreatedAt,
+		RootCommentID:    comment.RootCommentID,
+		ReplyToCommentID: comment.ReplyToCommentID,
+		ReplyToUserID:    comment.ReplyToUserID,
+		ReplyToNickname:  comment.ReplyToNickname,
+		ReplyCount:       comment.ReplyCount,
 	}
 }
 

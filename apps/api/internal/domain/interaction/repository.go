@@ -35,5 +35,5 @@ type Repository interface {
 	// DeleteComment 软删除评论并递减计数；重复删除幂等返回当前结果。
 	DeleteComment(ctx context.Context, requesterID, commentID int64) (*DeletedComment, error)
 	// ListComments 按 (created_at, id) 严格递减返回可见评论，cursor 为 nil 表示首页。
-	ListComments(ctx context.Context, clipID int64, cursor *CommentCursor, limit int) ([]*Comment, error)
+	ListComments(ctx context.Context, clipID, rootCommentID int64, cursor *CommentCursor, limit int) ([]*Comment, error)
 }

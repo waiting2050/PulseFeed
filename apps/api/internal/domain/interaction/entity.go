@@ -66,14 +66,19 @@ type ActionResult struct {
 
 // Comment 是一条评论，展示字段（昵称/头像）来自资料表联查。
 type Comment struct {
-	ID        int64
-	ClipID    int64
-	UserID    int64
-	Nickname  string
-	AvatarURL string
-	Content   string
-	Status    int
-	CreatedAt time.Time
+	ID               int64
+	ClipID           int64
+	UserID           int64
+	Nickname         string
+	AvatarURL        string
+	Content          string
+	Status           int
+	CreatedAt        time.Time
+	RootCommentID    int64
+	ReplyToCommentID int64
+	ReplyToUserID    int64
+	ReplyToNickname  string
+	ReplyCount       int64
 }
 
 // NewComment 校验并创建一条评论：内容去首尾空白后长度需在 1..1000 字符之间。

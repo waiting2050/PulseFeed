@@ -21,18 +21,24 @@ type saveActionResponse struct {
 
 // createCommentRequest 是发表评论的请求体。
 type createCommentRequest struct {
-	Content string `json:"content"`
+	Content          string `json:"content"`
+	ReplyToCommentID int64  `json:"reply_to_comment_id" binding:"gte=0"`
 }
 
 // commentResponse 是单条评论视图。
 type commentResponse struct {
-	ID        int64     `json:"id"`
-	ClipID    int64     `json:"clip_id"`
-	UserID    int64     `json:"user_id"`
-	Nickname  string    `json:"user_nickname"`
-	AvatarURL string    `json:"user_avatar_url"`
-	Content   string    `json:"content"`
-	CreatedAt time.Time `json:"created_at"`
+	ID               int64     `json:"id"`
+	ClipID           int64     `json:"clip_id"`
+	UserID           int64     `json:"user_id"`
+	Nickname         string    `json:"user_nickname"`
+	AvatarURL        string    `json:"user_avatar_url"`
+	Content          string    `json:"content"`
+	CreatedAt        time.Time `json:"created_at"`
+	RootCommentID    int64     `json:"root_comment_id,omitempty"`
+	ReplyToCommentID int64     `json:"reply_to_comment_id,omitempty"`
+	ReplyToUserID    int64     `json:"reply_to_user_id,omitempty"`
+	ReplyToNickname  string    `json:"reply_to_nickname,omitempty"`
+	ReplyCount       int64     `json:"reply_count,omitempty"`
 }
 
 // commentListResponse 是评论分页响应。

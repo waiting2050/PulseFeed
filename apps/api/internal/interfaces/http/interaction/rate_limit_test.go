@@ -57,7 +57,7 @@ func (r *limitTestRepo) DeleteComment(_ context.Context, commentID, _ int64) (*d
 }
 
 // ListComments 返回空页。
-func (r *limitTestRepo) ListComments(_ context.Context, _ int64, _ *dominteraction.CommentCursor, _ int) ([]*dominteraction.Comment, error) {
+func (r *limitTestRepo) ListComments(_ context.Context, _, _ int64, _ *dominteraction.CommentCursor, _ int) ([]*dominteraction.Comment, error) {
 	return nil, nil
 }
 

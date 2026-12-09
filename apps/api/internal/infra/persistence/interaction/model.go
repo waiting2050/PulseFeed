@@ -23,14 +23,16 @@ func (ActionModel) TableName() string {
 // CommentModel 映射 pf_comments 表；删除为状态置位，幂等键在 (user_id, idempotency_key) 上唯一。
 // IdempotencyKey 使用指针以允许 NULL：MySQL 唯一索引允许多行 NULL，空串则会导致误冲突。
 type CommentModel struct {
-	ID             int64     `gorm:"column:id;primaryKey;autoIncrement"`
-	ClipID         int64     `gorm:"column:clip_id;not null;index:idx_clip_status_created,priority:1"`
-	UserID         int64     `gorm:"column:user_id;not null;uniqueIndex:uk_user_idempotency,priority:1;index:idx_user_created,priority:1"`
-	Content        string    `gorm:"column:content;size:1000;not null"`
-	Status         int       `gorm:"column:status;not null;default:1;index:idx_clip_status_created,priority:2"`
-	IdempotencyKey *string   `gorm:"column:idempotency_key;size:128;uniqueIndex:uk_user_idempotency,priority:2"`
-	CreatedAt      time.Time `gorm:"column:created_at;autoCreateTime;index:idx_clip_status_created,priority:3,sort:desc;index:idx_user_created,priority:2,sort:desc"`
-	UpdatedAt      time.Time `gorm:"column:updated_at;autoUpdateTime"`
+	ID               int64     `gorm:"column:id;primaryKey;autoIncrement"`
+	ClipID           int64     `gorm:"column:clip_id;not null;index:idx_clip_status_created,priority:1;index:idx_comment_thread,priority:1"`
+	UserID           int64     `gorm:"column:user_id;not null;uniqueIndex:uk_user_idempotency,priority:1;index:idx_user_created,priority:1"`
+	Content          string    `gorm:"column:content;size:1000;not null"`
+	Status           int       `gorm:"column:status;not null;default:1;index:idx_clip_status_created,priority:2;index:idx_comment_thread,priority:3"`
+	IdempotencyKey   *string   `gorm:"column:idempotency_key;size:128;uniqueIndex:uk_user_idempotency,priority:2"`
+	CreatedAt        time.Time `gorm:"column:created_at;autoCreateTime;index:idx_clip_status_created,priority:3,sort:desc;index:idx_user_created,priority:2,sort:desc;index:idx_comment_thread,priority:4,sort:desc"`
+	UpdatedAt        time.Time `gorm:"column:updated_at;autoUpdateTime"`
+	RootCommentID    int64     `gorm:"column:root_comment_id;not null;default:0;index:idx_comment_thread,priority:2"`
+	ReplyToCommentID int64     `gorm:"column:reply_to_comment_id;not null;default:0"`
 }
 
 // TableName 指定评论表名。

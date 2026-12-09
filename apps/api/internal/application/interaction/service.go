@@ -327,6 +327,11 @@ func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, acti
 
 // CreateComment 发表评论：内容校验后写入并返回评论与最新评论数。
 func (s *Service) CreateComment(ctx context.Context, userID, clipID int64, content, idempotencyKey string) (*dominteraction.Comment, int64, error) {
+	return s.CreateCommentWithReply(ctx, userID, clipID, content, idempotencyKey, 0)
+}
+
+// CreateCommentWithReply 使用 0 表示直接评论作品，其他值表示要回复的评论 ID。
+func (s *Service) CreateCommentWithReply(ctx context.Context, userID, clipID int64, content, idempotencyKey string, replyToCommentID int64) (*dominteraction.Comment, int64, error) {
 	if clipID <= 0 {
 		return nil, 0, dominteraction.ErrClipNotFound
 	}
@@ -337,6 +342,7 @@ func (s *Service) CreateComment(ctx context.Context, userID, clipID int64, conte
 	if err != nil {
 		return nil, 0, err
 	}
+	comment.ReplyToCommentID = replyToCommentID
 	created, total, err := s.repo.CreateComment(ctx, comment, idempotencyKey)
 	if err != nil {
 		return nil, 0, err
@@ -380,6 +386,11 @@ func (s *Service) DeleteComment(ctx context.Context, userID, commentID int64) (*
 
 // ListComments 按游标分页读取评论；limit 越界返回 ErrInvalidLimit，非正取默认值。
 func (s *Service) ListComments(ctx context.Context, clipID int64, cursorStr string, limit int) (*CommentListResult, error) {
+	return s.ListCommentPage(ctx, clipID, 0, cursorStr, limit)
+}
+
+// ListCommentPage 按顶级评论或指定评论串分别分页。
+func (s *Service) ListCommentPage(ctx context.Context, clipID, rootCommentID int64, cursorStr string, limit int) (*CommentListResult, error) {
 	if clipID <= 0 {
 		return nil, dominteraction.ErrClipNotFound
 	}
@@ -395,7 +406,7 @@ func (s *Service) ListComments(ctx context.Context, clipID int64, cursorStr stri
 	}
 
 	// 多取一条用于判定是否还有下一页，返回前截断。
-	items, err := s.repo.ListComments(ctx, clipID, cursor, limit+1)
+	items, err := s.repo.ListComments(ctx, clipID, rootCommentID, cursor, limit+1)
 	if err != nil {
 		return nil, err
 	}
