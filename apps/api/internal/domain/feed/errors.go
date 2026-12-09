@@ -17,6 +17,8 @@ var (
 	ErrInvalidLimit = errors.New("invalid limit")
 	// ErrViewerRequired 表示该场景要求登录读者（following 等场景预留，S11 接入）。
 	ErrViewerRequired = errors.New("viewer required")
+	// ErrFeedDatabaseBusy 表示当前 Feed 数据库读取名额已满，映射为 503。
+	ErrFeedDatabaseBusy = errors.New("feed database busy")
 )
 
 // ErrFeedRateLimited 表示 following/hot 的请求频率超过配额，映射为 429；
