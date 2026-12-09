@@ -23,12 +23,15 @@ func LimitDatabaseReads(repo domfeed.Repository, maxConcurrent int) domfeed.Repo
 
 func withReadSlot[T any](ctx context.Context, slots chan struct{}, query func() (T, error)) (T, error) {
 	var zero T
-	if err := ctx.Err(); err != nil {
-		return zero, err
-	}
 	select {
+	case <-ctx.Done():
+		return zero, ctx.Err()
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
+		// A free slot and cancellation can both be ready.
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		return query()
 	default:
 		return zero, domfeed.ErrFeedDatabaseBusy

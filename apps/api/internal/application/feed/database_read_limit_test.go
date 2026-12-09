@@ -27,6 +27,59 @@ func (r *blockingLatestRepo) ListLatestPage(ctx context.Context, _ *domfeed.Curs
 	}
 }
 
+func TestFeedDatabaseLimitCancellation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	repo := &blockingLatestRepo{
+		feedFakeRepo: newFeedFakeRepo(3),
+		started:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	limited := appfeed.LimitDatabaseReads(repo, 1)
+	queryCtx, cancelQuery := context.WithCancel(ctx)
+	defer cancelQuery()
+	finished := make(chan error, 1)
+
+	canceledCtx, cancelRequest := context.WithCancel(ctx)
+	cancelRequest()
+	if _, err := limited.ListLatestPage(canceledCtx, nil, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request with a free slot returned %v", err)
+	}
+	select {
+	case <-repo.started:
+		t.Fatal("canceled request reached the repository")
+	default:
+	}
+
+	go func() {
+		_, err := limited.ListLatestPage(queryCtx, nil, 1)
+		finished <- err
+	}()
+	select {
+	case <-repo.started:
+	case <-ctx.Done():
+		t.Fatal("database query did not start")
+	}
+
+	if _, err := limited.ListLatestPage(canceledCtx, nil, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled request with no free slot returned %v", err)
+	}
+	cancelQuery()
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled database query returned %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("database query did not return after cancellation")
+	}
+
+	if _, err := limited.ListHotPage(ctx, nil, 1); err != nil {
+		t.Fatalf("canceled query did not release its slot: %v", err)
+	}
+}
+
 func TestFeedDatabaseLimitSharedAcrossScenesDuringRedisFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
