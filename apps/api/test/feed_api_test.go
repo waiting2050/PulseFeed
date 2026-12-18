@@ -35,6 +35,7 @@ func newFakeFeedRepository(count int) *fakeFeedRepository {
 			Title:       fmt.Sprintf("clip-%d", i),
 			VideoURL:    fmt.Sprintf("/uploads/video/%d.mp4", i),
 			PublishedAt: base.Add(time.Duration(i) * time.Hour),
+			Creator:     domfeed.CreatorSummary{UserID: 1, Nickname: "creator-1", AvatarURL: "/uploads/avatar/1.png"},
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool {

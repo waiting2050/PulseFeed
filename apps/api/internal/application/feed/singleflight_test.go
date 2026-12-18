@@ -1,4 +1,4 @@
-// singleflight_test.go 覆盖 latest 页缓存共享回源的 ctx 解耦、超时语义与结果副本隔离。
+// singleflight_test.go 覆盖 latest 页缓存共享回源的 ctx 解耦、超时语义。
 package appfeed
 
 import (
@@ -182,70 +182,4 @@ func TestSharedLoadTimeoutPropagates(t *testing.T) {
 	if loads := strategy.loads.Load(); loads != 1 {
 		t.Fatalf("超时前同一 digest 只应回源一次，实际 %d 次", loads)
 	}
-}
-
-// TestSharedPageCopiedPerWaiter 验证每个等待者拿到独立的条目切片，
-// 并发就地写入不会共享底层数组（配合 go test -race 覆盖该路径）。
-func TestSharedPageCopiedPerWaiter(t *testing.T) {
-	cache := newSFCache()
-	strategy := newSFStrategy(&Page{Entries: []*domfeed.FeedEntry{{ClipID: 1}, {ClipID: 2}}})
-	svc := newSFService(cache, strategy, 2*time.Second)
-	request := &FeedRequest{Scene: string(domfeed.SceneLatest), Limit: 2}
-
-	const waiters = 8
-	pages := make(chan *Page, waiters)
-	var wg sync.WaitGroup
-	for i := 0; i < waiters; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			page, err := svc.loadFeedPage(context.Background(), strategy, request, nil, 3)
-			if err != nil {
-				t.Errorf("并发读取失败: %v", err)
-				return
-			}
-			pages <- page
-		}()
-	}
-	time.Sleep(50 * time.Millisecond) // 让所有等待者加入同一次执行
-	close(strategy.unblock)
-	wg.Wait()
-	close(pages)
-
-	collected := make([]*Page, 0, waiters)
-	for page := range pages {
-		collected = append(collected, page)
-	}
-	if len(collected) != waiters {
-		t.Fatalf("应返回 %d 个结果，实际 %d", waiters, len(collected))
-	}
-	if loads := strategy.loads.Load(); loads != 1 {
-		t.Fatalf("并发等待应共享一次回源，实际 %d 次", loads)
-	}
-
-	// 每个结果的底层数组必须互不相同。
-	seen := make(map[**domfeed.FeedEntry]bool, waiters)
-	for _, page := range collected {
-		if len(page.Entries) == 0 {
-			t.Fatal("结果不应为空")
-		}
-		if seen[&page.Entries[0]] {
-			t.Fatal("不同等待者共享了同一条目切片，assemble 就地写入会产生数据竞争")
-		}
-		seen[&page.Entries[0]] = true
-	}
-
-	// 模拟各请求的 assemble：并发替换各自切片槽位。
-	var writers sync.WaitGroup
-	for _, page := range collected {
-		writers.Add(1)
-		go func(p *Page) {
-			defer writers.Done()
-			for i := range p.Entries {
-				clone := *p.Entries[i]
-				p.Entries[i] = &clone
-			}
-		}(page)
-	}
-	writers.Wait()
 }

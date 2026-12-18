@@ -61,13 +61,15 @@ func EnsureTimelineIndex(db *gorm.DB) error {
 }
 
 // ListLatestPage 按 (published_at, id) 严格递减分页返回可见 clip 条目，
-// 计数经 LEFT JOIN pf_clip_stats 一并读出；复合游标保证翻页不重不漏。
+// 计数与公开作者资料随页读取；作者资料缺失时仍返回视频。
 func (r *Repository) ListLatestPage(ctx context.Context, cursor *domfeed.Cursor, limit int) ([]*domfeed.FeedEntry, error) {
 	query := r.db.WithContext(ctx).
 		Table("pf_clips AS c").
 		Select("c.id, c.creator_id, c.title, c.description, c.video_url, c.cover_url, c.duration_ms, c.published_at, "+
-			"s.like_count, s.save_count, s.comment_count, s.play_count").
+			"s.like_count, s.save_count, s.comment_count, s.play_count, "+
+			"COALESCE(p.nickname, '') AS creator_nickname, COALESCE(p.avatar_url, '') AS creator_avatar_url").
 		Joins("LEFT JOIN pf_clip_stats s ON s.clip_id = c.id").
+		Joins("LEFT JOIN pf_user_profiles p ON p.user_id = c.creator_id").
 		Where("c.status = ?", domclip.StatusPublished)
 	if cursor != nil {
 		// 复合游标：严格小于上一页最后一条的 (published_at, id)。
@@ -88,7 +90,13 @@ func (r *Repository) ListLatestPage(ctx context.Context, cursor *domfeed.Cursor,
 
 	entries := make([]*domfeed.FeedEntry, 0, len(rows))
 	for i := range rows {
-		entries = append(entries, toEntry(&rows[i]))
+		entry := toEntry(&rows[i])
+		entry.Creator = domfeed.CreatorSummary{
+			UserID:    entry.CreatorID,
+			Nickname:  rows[i].CreatorNickname,
+			AvatarURL: rows[i].CreatorAvatarURL,
+		}
+		entries = append(entries, entry)
 	}
 	return entries, nil
 }

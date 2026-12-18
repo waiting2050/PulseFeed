@@ -81,7 +81,7 @@ func (s *LatestStrategy) Load(ctx context.Context, _ *FeedRequest, cursor *domfe
 }
 
 // FeedCache 描述 Feed 页缓存能力，由 infra/cache 实现；未注入或不可用时降级为纯 DB。
-// GetPage 返回的条目每次反序列化独立副本，调用方可安全修改（组装读者状态）。
+// 页缓存和共享回源的条目由请求按只读处理。
 type FeedCache interface {
 	// Enabled 报告缓存是否启用。
 	Enabled() bool
@@ -277,9 +277,11 @@ func (s *Service) getFeed(ctx context.Context, req *FeedRequest) (*FeedResult, e
 		result.NextCursor = s.resignCursor(result.NextCursor)
 	}
 
-	if err := s.assembleFeedEntries(ctx, req.ViewerID, result.Items); err != nil {
+	items, err := s.assembleFeedEntries(ctx, scene, req.ViewerID, result.Items)
+	if err != nil {
 		return nil, err
 	}
+	result.Items = items
 	return result, nil
 }
 
@@ -304,7 +306,13 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 	// count 比页大小多 1，key 还原为页大小以符合 C5 的 limit 语义。
 	// 摘要用规范化游标而不是 req.Cursor 原文：同一逻辑游标的不同文本编码必须落到同一个键，
 	// 否则任意改写游标字符串都会扩散出新的缓存键。签名校验已在 getFeed 完成。
-	digest := pageDigest(strategy.Scene(), req.ViewerID, domfeed.EncodeCursor(cursor), count-1, version)
+	scene := strategy.Scene()
+	viewerID := req.ViewerID
+	if scene == domfeed.SceneLatest {
+		// 最新流的基础页由公开数据组成，读者状态在返回时单独组装。
+		viewerID = 0
+	}
+	digest := pageDigest(scene, viewerID, domfeed.EncodeCursor(cursor), count-1, version)
 	entries, ok, err := s.cache.GetPage(ctx, digest)
 	if err != nil {
 		// 缓存故障与未命中区分：直接回源且不回填，避免把故障期结果写进缓存。
@@ -358,22 +366,8 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 		if result.Err != nil {
 			return nil, result.Err
 		}
-		return clonePage(result.Val.(*Page)), nil
+		return result.Val.(*Page), nil
 	}
-}
-
-// clonePage 让每个等待者拿到独立的条目切片：singleflight 的所有等待者共享同一个 Page，
-// 后续 assembleFeedEntries 会就地替换 entries[i]，共享同一底层数组会并发写同一槽位。
-// 条目结构体本身只读（assembler 会按请求克隆），因此浅拷贝切片即可。
-func clonePage(page *Page) *Page {
-	if page == nil {
-		return nil
-	}
-	entries := make([]*domfeed.FeedEntry, len(page.Entries))
-	copy(entries, page.Entries)
-	cloned := *page
-	cloned.Entries = entries
-	return &cloned
 }
 
 // decodeCursor 按装配情况解析游标：注入签名器时校验签名并识别无签名旧游标；
@@ -453,71 +447,73 @@ func (s *Service) enforceRateLimit(ctx context.Context, req *FeedRequest, scene 
 	return nil
 }
 
-// pageDigest 按 C5 约定计算页缓存键摘要：sha1(scene|viewer|cursor|limit|version) 取前 16 位 hex。
+// pageDigest 包含页结构版本，避免新代码读到未包含作者资料的旧页。
 func pageDigest(scene domfeed.Scene, viewerID int64, cursor string, limit int, version string) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%d|%s|%d|%s", scene, viewerID, cursor, limit, version)))
+	sum := sha1.Sum([]byte(fmt.Sprintf("v2|%s|%d|%s|%d|%s", scene, viewerID, cursor, limit, version)))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// assembleFeedEntries 填充条目的作者摘要与读者互动状态：每次请求实时读库；
-// 作者昵称/头像对未登录读者也补齐，关注标记仅在有读者身份时读取。
-func (s *Service) assembleFeedEntries(ctx context.Context, viewerID int64, entries []*domfeed.FeedEntry) error {
-	// 页缓存与 singleflight 会在并发请求间共享同一批条目指针，
-	// 组装前逐个拷贝并清空读者相关状态，避免把某个读者的 liked/saved/following 写进共享数据。
-	for i, entry := range entries {
-		clone := *entry
-		clone.Viewer = domfeed.ViewerState{}
-		clone.Creator = domfeed.CreatorSummary{UserID: entry.CreatorID}
-		entries[i] = &clone
-	}
-
+// assembleFeedEntries 读取当前读者的状态，并从只读基础条目新建响应。
+// 最新流的公开作者资料随基础条目加载，其他场景仍在组装时批量读取。
+func (s *Service) assembleFeedEntries(ctx context.Context, scene domfeed.Scene, viewerID int64, entries []*domfeed.FeedEntry) ([]*domfeed.FeedEntry, error) {
 	if len(entries) == 0 {
-		return nil
+		return entries, nil
 	}
 
-	creatorIDs := make([]int64, 0, len(entries))
-	seenCreators := make(map[int64]struct{}, len(entries))
-	for _, entry := range entries {
-		if _, ok := seenCreators[entry.CreatorID]; ok {
-			continue
+	var creatorIDs []int64
+	if scene != domfeed.SceneLatest || viewerID != 0 {
+		creatorIDs = make([]int64, 0, len(entries))
+		seenCreators := make(map[int64]bool, len(entries))
+		for _, entry := range entries {
+			if seenCreators[entry.CreatorID] {
+				continue
+			}
+			seenCreators[entry.CreatorID] = true
+			creatorIDs = append(creatorIDs, entry.CreatorID)
 		}
-		seenCreators[entry.CreatorID] = struct{}{}
-		creatorIDs = append(creatorIDs, entry.CreatorID)
 	}
-	profiles, err := s.repo.BatchGetCreatorProfiles(ctx, creatorIDs)
-	if err != nil {
-		return err
+
+	var profiles map[int64]*domfeed.CreatorProfile
+	var followed map[int64]bool
+	var states map[int64]*domfeed.ViewerState
+	var err error
+	if scene != domfeed.SceneLatest {
+		profiles, err = s.repo.BatchGetCreatorProfiles(ctx, creatorIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
-	followed := map[int64]bool{}
 	if viewerID != 0 {
 		followed, err = s.repo.BatchGetFollowedCreatorIDs(ctx, viewerID, creatorIDs)
 		if err != nil {
-			return err
+			return nil, err
 		}
-	}
-	for _, entry := range entries {
-		if profile, ok := profiles[entry.CreatorID]; ok {
-			entry.Creator.Nickname = profile.Nickname
-			entry.Creator.AvatarURL = profile.AvatarURL
+		clipIDs := make([]int64, 0, len(entries))
+		for _, entry := range entries {
+			clipIDs = append(clipIDs, entry.ClipID)
 		}
-		entry.Creator.Following = followed[entry.CreatorID]
+		states, err = s.repo.BatchGetViewerStates(ctx, viewerID, clipIDs)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	if viewerID == 0 {
-		return nil
-	}
-	ids := make([]int64, 0, len(entries))
-	for _, entry := range entries {
-		ids = append(ids, entry.ClipID)
-	}
-	states, err := s.repo.BatchGetViewerStates(ctx, viewerID, ids)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if state, ok := states[entry.ClipID]; ok {
-			entry.Viewer = *state
+	items := make([]*domfeed.FeedEntry, len(entries))
+	for i, entry := range entries {
+		item := *entry
+		item.Creator = domfeed.CreatorSummary{UserID: entry.CreatorID, Following: followed[entry.CreatorID]}
+		if scene == domfeed.SceneLatest {
+			item.Creator.Nickname = entry.Creator.Nickname
+			item.Creator.AvatarURL = entry.Creator.AvatarURL
+		} else if profile := profiles[entry.CreatorID]; profile != nil {
+			item.Creator.Nickname = profile.Nickname
+			item.Creator.AvatarURL = profile.AvatarURL
 		}
+		item.Viewer = domfeed.ViewerState{}
+		if state := states[entry.ClipID]; state != nil {
+			item.Viewer = *state
+		}
+		items[i] = &item
 	}
-	return nil
+	return items, nil
 }

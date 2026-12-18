@@ -4,20 +4,22 @@ package infrafeed
 
 import "time"
 
-// latestRow 是 latest 场景分页查询的行映射：pf_clips 主表 LEFT JOIN pf_clip_stats 计数。
+// latestRow 映射时间线条目、互动计数与 latest 查询联表取得的公开作者资料。
 type latestRow struct {
-	ID           int64     `gorm:"column:id"`
-	CreatorID    int64     `gorm:"column:creator_id"`
-	Title        string    `gorm:"column:title"`
-	Description  string    `gorm:"column:description"`
-	VideoURL     string    `gorm:"column:video_url"`
-	CoverURL     string    `gorm:"column:cover_url"`
-	DurationMS   int64     `gorm:"column:duration_ms"`
-	PublishedAt  time.Time `gorm:"column:published_at"`
-	LikeCount    int64     `gorm:"column:like_count"`
-	SaveCount    int64     `gorm:"column:save_count"`
-	CommentCount int64     `gorm:"column:comment_count"`
-	PlayCount    int64     `gorm:"column:play_count"`
+	ID               int64     `gorm:"column:id"`
+	CreatorID        int64     `gorm:"column:creator_id"`
+	Title            string    `gorm:"column:title"`
+	Description      string    `gorm:"column:description"`
+	VideoURL         string    `gorm:"column:video_url"`
+	CoverURL         string    `gorm:"column:cover_url"`
+	DurationMS       int64     `gorm:"column:duration_ms"`
+	PublishedAt      time.Time `gorm:"column:published_at"`
+	LikeCount        int64     `gorm:"column:like_count"`
+	SaveCount        int64     `gorm:"column:save_count"`
+	CommentCount     int64     `gorm:"column:comment_count"`
+	PlayCount        int64     `gorm:"column:play_count"`
+	CreatorNickname  string    `gorm:"column:creator_nickname"`
+	CreatorAvatarURL string    `gorm:"column:creator_avatar_url"`
 }
 
 // cardRow 是卡片（clip 视图，不含计数）批量查询的行映射。

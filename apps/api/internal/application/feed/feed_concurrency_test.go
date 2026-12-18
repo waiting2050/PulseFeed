@@ -1,6 +1,6 @@
 // feed_concurrency_test.go 用线程安全 fake 验证 Feed 页缓存的两条并发性质：
-// 同一 miss 页被 100 个并发请求命中时底层只回源一次且结果一致；
-// 共享缓存条目按读者逐条拷贝清空，A 用户的 liked/saved 不会泄露给 B 用户。
+// 同一 miss 页被游客与登录用户并发请求时底层只回源一次；
+// 多个请求可以读取同一批缓存条目，组装的读者状态各自独立。
 package appfeed_test
 
 import (
@@ -26,7 +26,7 @@ func (r *concurrentFeedRepo) ListLatestPage(ctx context.Context, cursor *domfeed
 	return r.feedFakeRepo.ListLatestPage(ctx, cursor, limit)
 }
 
-// BatchGetViewerStates 在锁内委托内存仓储，避免并发读写 viewerStates。
+// BatchGetCreatorProfiles 在锁内委托内存仓储，供测试统计查询次数。
 func (r *concurrentFeedRepo) BatchGetCreatorProfiles(ctx context.Context, creatorIDs []int64) (map[int64]*domfeed.CreatorProfile, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -60,7 +60,7 @@ func (r *concurrentFeedRepo) viewerCallCount() int {
 }
 
 // concurrentPageCache 是并发安全的页缓存。
-// shared=true 时每次返回“新切片 + 同一批条目对象”，模拟最坏情况的跨请求共享缓存对象；
+// shared=true 时每次返回同一切片与条目对象，模拟跨请求共享缓存对象；
 // shared=false 时按摘要存取独立副本，用于验证 singleflight 合并后的回填与命中。
 type concurrentPageCache struct {
 	mu       sync.Mutex
@@ -91,8 +91,7 @@ func (c *concurrentPageCache) GetPage(_ context.Context, digest string) ([]*domf
 	c.getCalls++
 	if c.shared {
 		c.hitCalls++
-		// 新切片、共享条目对象：只有按条目拷贝才能隔离不同读者的状态。
-		return append([]*domfeed.FeedEntry(nil), c.preset...), true, nil
+		return c.preset, true, nil
 	}
 	entries, ok := c.pages[digest]
 	if !ok {
@@ -134,20 +133,20 @@ type feedConcurrentOutcome struct {
 func TestFeedPageCacheSingleflightMergesConcurrentMisses(t *testing.T) {
 	ctx := context.Background()
 	repo := &concurrentFeedRepo{feedFakeRepo: newFeedFakeRepo(3)}
+	repo.profiles[1] = &domfeed.CreatorProfile{Nickname: "公开昵称", AvatarURL: "/avatar.png"}
 	cache := newConcurrentPageCache(false)
 	svc := appfeed.New(repo, appfeed.WithFeedCache(cache))
-	request := &appfeed.FeedRequest{Scene: "latest", Limit: 2}
 
 	const goroutines = 100
 	results := make(chan feedConcurrentOutcome, goroutines)
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
 	for i := 0; i < goroutines; i++ {
-		go func() {
+		go func(viewerID int64) {
 			defer wg.Done()
-			result, err := svc.GetFeed(ctx, request)
+			result, err := svc.GetFeed(ctx, &appfeed.FeedRequest{Scene: "latest", ViewerID: viewerID, Limit: 2})
 			results <- feedConcurrentOutcome{result: result, err: err}
-		}()
+		}(int64(i % 3))
 	}
 	wg.Wait()
 	close(results)
@@ -159,6 +158,9 @@ func TestFeedPageCacheSingleflightMergesConcurrentMisses(t *testing.T) {
 			t.Fatalf("并发读取失败: %v", outcome.err)
 		}
 		successes++
+		if len(outcome.result.Items) != 2 || outcome.result.Items[0].Creator.Nickname != "公开昵称" {
+			t.Fatalf("共享页应包含公开作者资料: %+v", outcome.result)
+		}
 		if first == nil {
 			first = outcome.result
 			continue
@@ -183,6 +185,9 @@ func TestFeedPageCacheSingleflightMergesConcurrentMisses(t *testing.T) {
 	}
 	if cache.setCalls != 1 {
 		t.Fatalf("页缓存回填 = %d 次, 期望 1 次", cache.setCalls)
+	}
+	if repo.profileCalls != 0 {
+		t.Fatalf("最新流无需单独查询作者资料, 实际 %d 次", repo.profileCalls)
 	}
 	if cache.getCalls < goroutines {
 		t.Fatalf("页缓存读取 = %d 次, 期望至少 %d 次（每个请求先查缓存）", cache.getCalls, goroutines)
@@ -266,5 +271,8 @@ func TestFeedSharedCacheEntriesIsolateViewersAcrossUsers(t *testing.T) {
 		if entry.Viewer.Liked || entry.Viewer.Saved {
 			t.Fatalf("共享缓存条目 clip_id=%d 的 Viewer 被就地改写: %+v", entry.ClipID, entry.Viewer)
 		}
+	}
+	if shared[0].Creator.UserID != 0 || shared[1].Creator.UserID != 0 {
+		t.Fatal("响应组装替换或修改了共享列表中的条目")
 	}
 }
