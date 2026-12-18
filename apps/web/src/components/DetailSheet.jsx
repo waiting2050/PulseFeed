@@ -21,6 +21,10 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [added, setAdded] = useState([])
+  const [replyTarget, setReplyTarget] = useState(null)
+  const [openThread, setOpenThread] = useState(null)
+  const [postedReplies, setPostedReplies] = useState({})
+  const commentInputRef = useRef(null)
   // 评论幂等键按「一次提交意图」复用：内容不变的重试沿用同一个 key，成功后清空。
   const commentKeyRef = useRef({ key: '', content: '' })
 
@@ -31,6 +35,9 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     setAdded([])
     setDraft('')
     setSubmitError('')
+    setReplyTarget(null)
+    setOpenThread(null)
+    setPostedReplies({})
     commentKeyRef.current = { key: '', content: '' }
   }, [item.clip_id])
 
@@ -76,17 +83,23 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       event.preventDefault()
       const content = draft.trim()
       if (!content || submitting) return
-      // 内容变化视为新的提交意图：换新 key；同内容重发沿用旧 key，交给服务端幂等去重。
+      const targetId = replyTarget?.id
       const pending = commentKeyRef.current
-      if (!pending.key || pending.content !== content) {
-        commentKeyRef.current = { key: newClientId('pf'), content }
+      if (!pending.key || pending.content !== content || pending.targetId !== targetId) {
+        commentKeyRef.current = { key: newClientId('pf'), content, targetId }
       }
       setSubmitting(true)
       setSubmitError('')
       try {
-        const created = await api.createComment(item.clip_id, content, commentKeyRef.current.key)
+        const created = await api.createComment(item.clip_id, content, commentKeyRef.current.key, targetId)
         commentKeyRef.current = { key: '', content: '' }
-        setAdded((prev) => [created, ...prev])
+        if (created.root_comment_id) {
+          setPostedReplies((prev) => ({ ...prev, [created.root_comment_id]: created.id }))
+          setOpenThread(created.root_comment_id)
+        } else {
+          setAdded((prev) => [created, ...prev])
+        }
+        setReplyTarget(null)
         setDraft('')
         onCommentAdded(item.clip_id, created.comment_count)
       } catch (err) {
@@ -95,11 +108,17 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
         setSubmitting(false)
       }
     },
-    [draft, submitting, item.clip_id, onCommentAdded],
+    [draft, submitting, item.clip_id, onCommentAdded, replyTarget],
   )
 
-  const commentItems = [...added, ...((comments.data && comments.data.items) || [])]
+  const commentItems = mergeComments(added, comments.data?.items || [])
   const title = item.title || '未命名内容'
+
+  function startReply(comment) {
+    setReplyTarget(comment)
+    setSubmitError('')
+    commentInputRef.current?.focus()
+  }
 
   return (
     <div className="pf-sheet-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -227,25 +246,52 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
                   <ul className="pf-comment-list">
                     {commentItems.map((comment) => (
                       <li key={comment.id} className="pf-comment-item">
-                        <span className="pf-comment-author">{comment.user_nickname || `用户 ${comment.user_id}`}</span>
-                        <span className="pf-comment-text">{comment.content}</span>
-                        <span className="pf-comment-time">{formatTime(comment.created_at)}</span>
+                        <CommentBody comment={comment} onReply={startReply} disabled={submitting} />
+                        {!openThread || openThread !== comment.id ? (
+                          (comment.reply_count > 0 || postedReplies[comment.id]) && (
+                            <button type="button" className="pf-comment-action" onClick={() => setOpenThread(comment.id)}>
+                              展开回复
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            <button type="button" className="pf-comment-action" onClick={() => setOpenThread(null)}>
+                              收起回复
+                            </button>
+                            <CommentReplies
+                              key={`${item.clip_id}:${comment.id}:${postedReplies[comment.id] || 0}`}
+                              clipId={item.clip_id}
+                              rootId={comment.id}
+                              onReply={startReply}
+                              disabled={submitting}
+                            />
+                          </>
+                        )}
                       </li>
                     ))}
                   </ul>
                 ) : null}
               </div>
 
+              {replyTarget ? (
+                <div className="pf-comment-reply-target">
+                  回复 {commentAuthor(replyTarget)}
+                  <button type="button" className="pf-comment-action" disabled={submitting} onClick={() => setReplyTarget(null)}>
+                    取消
+                  </button>
+                </div>
+              ) : null}
               <form className="pf-comment-form" onSubmit={handleSubmit}>
                 <label className="pf-sr-only" htmlFor="pf-comment-input">
                   评论内容
                 </label>
                 <input
+                  ref={commentInputRef}
                   id="pf-comment-input"
                   className="pf-comment-input"
                   value={draft}
                   onChange={(event) => setDraft(event.target.value)}
-                  placeholder="写下你的评论"
+                  placeholder={replyTarget ? '写下你的回复' : '写下你的评论'}
                   maxLength={1000}
                   disabled={submitting}
                 />
@@ -263,6 +309,85 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
           </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+function mergeComments(first, second) {
+  const seen = new Set()
+  return [...first, ...second].filter((comment) => {
+    if (seen.has(comment.id)) return false
+    seen.add(comment.id)
+    return true
+  })
+}
+
+function commentAuthor(comment) {
+  return comment.user_nickname || `用户 ${comment.user_id}`
+}
+
+function CommentBody({ comment, onReply, disabled }) {
+  const showRecipient = comment.reply_to_comment_id && comment.reply_to_comment_id !== comment.root_comment_id
+  return (
+    <>
+      <span className="pf-comment-author">{commentAuthor(comment)}</span>
+      <span className="pf-comment-time">{formatTime(comment.created_at)}</span>
+      <span className="pf-comment-text">
+        {showRecipient ? (
+          <span className="pf-comment-recipient">回复 @{comment.reply_to_nickname || `用户 ${comment.reply_to_user_id}`}：</span>
+        ) : null}
+        {comment.content}
+      </span>
+      <button type="button" className="pf-comment-action" disabled={disabled} onClick={() => onReply(comment)}>
+        回复
+      </button>
+    </>
+  )
+}
+
+function CommentReplies({ clipId, rootId, onReply, disabled }) {
+  const replies = useApi(() => api.comments(clipId, { rootCommentId: rootId }), [clipId, rootId])
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState('')
+
+  async function loadMore() {
+    if (loadingMore || !replies.data?.next_cursor) return
+    setLoadingMore(true)
+    setMoreError('')
+    try {
+      const page = await api.comments(clipId, { rootCommentId: rootId, cursor: replies.data.next_cursor })
+      replies.setData((prev) => ({ ...page, items: mergeComments(prev.items, page.items) }))
+    } catch (err) {
+      setMoreError(err.message)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  return (
+    <div className="pf-comment-thread">
+      {replies.loading ? <p className="pf-comment-empty" role="status">回复加载中…</p> : null}
+      {replies.error ? (
+        <div className="pf-comment-error" role="alert">
+          <span>{replies.error}</span>
+          <button type="button" className="pf-error-retry" onClick={replies.retry}>重试</button>
+        </div>
+      ) : null}
+      {replies.data?.items.length ? (
+        <ul className="pf-comment-list">
+          {replies.data.items.map((comment) => (
+            <li key={comment.id} className="pf-comment-item">
+              <CommentBody comment={comment} onReply={onReply} disabled={disabled} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {replies.data?.has_more ? (
+        <button type="button" className="pf-comment-action" disabled={loadingMore} onClick={loadMore}>
+          {loadingMore ? '加载中…' : '更多回复'}
+        </button>
+      ) : null}
+      {moreError ? <p className="pf-note error" role="alert">{moreError}</p> : null}
     </div>
   )
 }

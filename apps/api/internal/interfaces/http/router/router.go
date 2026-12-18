@@ -156,7 +156,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	feedGuard := infracache.NewFeedGuard(redisClient)
 	// following 场景策略：合并读者 inbox 与大 V outbox，Redis 缺失/禁用自动回源 DB；
 	// hot 场景策略：合并最近 60 个分钟桶的互动增量，窗口为空/不可用自动回源 DB。
-	feedService := appfeed.New(feedRepo,
+	feedService := appfeed.New(appfeed.LimitDatabaseReads(feedRepo, cfg.Feed.DBReadConcurrency),
 		appfeed.WithFeedCache(feedCache),
 		appfeed.WithFollowingStrategy(feedCache),
 		appfeed.WithForYouStrategy(recommendationService),

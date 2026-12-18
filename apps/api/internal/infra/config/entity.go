@@ -25,6 +25,8 @@ type FeedConfig struct {
 	// SharedLoadTimeout 是页缓存 singleflight 共享执行侧的超时上限（建议 2-3s）：
 	// 执行侧与首个请求解耦后，需要一个独立上限避免共享回源长期占用连接。
 	SharedLoadTimeout time.Duration `yaml:"shared_load_timeout"`
+	// DBReadConcurrency 限制单个 API 进程的 Feed 仓储读取并发。零值使用应用层默认值。
+	DBReadConcurrency int `yaml:"db_read_concurrency"`
 }
 
 // JWTConfig 描述令牌签发参数：访问令牌有效期、刷新令牌有效期、宽限窗口与时钟容差。

@@ -377,6 +377,24 @@ func (c *FeedCache) SetStats(ctx context.Context, stats map[int64]*domfeed.Entry
 	}
 }
 
+// Reserve the version inside EXEC, including for same-state requests. Compare
+// decimal strings because Lua numbers cannot represent Unix nanoseconds exactly.
+// Redis INCR preserves int64 precision. Return GET rather than a Lua number.
+const nextActionVersion = `
+local old = redis.call("GET", KEYS[1])
+local now = ARGV[1]
+if not old or #old < #now or (#old == #now and old < now) then
+    redis.call("SET", KEYS[1], now)
+else
+    redis.call("INCR", KEYS[1])
+end
+local v=redis.call("GET", KEYS[1])
+redis.call("ZADD",KEYS[2],ARGV[3],ARGV[2]..v)
+redis.call("EXPIRE",KEYS[2],ARGV[5])
+redis.call("ZADD",KEYS[3],"NX",ARGV[4],ARGV[6])
+return v
+`
+
 // SetActionState 以 WATCH + 事务管道更新读者对某个 clip 的行为状态，
 // 仅在状态真正变化时按用户散列累加/累减 16 分片增量；返回「DB 基线 + 分片增量」的最新计数。
 // Redis 未启用时返回 ErrActionStateUnavailable，由调用方回退同步落库。
@@ -394,6 +412,9 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 	}
 
 	stateKey := actionStateKey(clipID, userID, actionType)
+	versionKey := stateKey + ":version"
+	var version int64
+	var undo dominteraction.ActionUndo
 	target := "0"
 	if active {
 		target = "1"
@@ -401,30 +422,25 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 
 	// 取消操作的下限保护：写入前先取一次当前合计，合计已为 0 时只翻转状态位、不再递减分片。
 	// 多读者并发下这个判断是近似的，最终返回值仍由 sumActionCounts 钳制为非负。
-	likeBefore, saveBefore, err := c.sumActionCounts(ctx, clipID)
-	if err != nil {
-		return nil, err
+	var likeBefore, saveBefore int64
+	if !active {
+		var err error
+		likeBefore, saveBefore, err = c.sumActionCounts(ctx, clipID)
+		if err != nil {
+			return nil, err
+		}
 	}
-
 	var lastErr error
 	changed := false
 	for attempt := 0; attempt < actionStateAttempts; attempt++ {
 		err := c.client.Watch(ctx, func(tx *redis.Tx) error {
-			raw, getErr := tx.Get(ctx, stateKey).Result()
-			switch {
-			case getErr == nil:
-			case errors.Is(getErr, redis.Nil):
-				raw = ""
-			default:
-				return getErr
+			raw, err := tx.Get(ctx, stateKey).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return err
 			}
 			exists := raw != ""
 			current := raw == "1"
-			if exists && current == active {
-				// 状态未变化：无需写事务，幂等返回当前计数。
-				return nil
-			}
-
+			same := exists && current == active
 			delta := int64(0)
 			switch {
 			case active && !current:
@@ -443,7 +459,13 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 				}
 			}
 
+			var next *redis.Cmd
 			_, txErr := tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				now := c.clock()
+				next = pipe.Eval(ctx, nextActionVersion, []string{versionKey, pendingKey(clipID), dirtyActions}, time.Now().UnixNano(), fmt.Sprintf("%d:%s:", userID, actionType), now.Unix(), now.Add(repairDelay).Unix(), int(actionCountTTL/time.Second), clipID)
+				if same {
+					return nil
+				}
 				pipe.Set(ctx, stateKey, target, 0)
 				countKey := actionCountKey(clipID, actionShard(userID), actionType)
 				if delta != 0 {
@@ -462,8 +484,10 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 			if txErr != nil {
 				return txErr
 			}
-			changed = true
-			return nil
+			version, err = next.Int64()
+			undo = dominteraction.ActionUndo{Previous: raw, Delta: delta}
+			changed = !same
+			return err
 		}, stateKey)
 		if errors.Is(err, redis.TxFailedErr) {
 			// 并发写入同一状态键：重新 WATCH 后按最新状态重算增量。
@@ -475,18 +499,18 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 			return nil, fmt.Errorf("更新互动状态缓存失败: %w", err)
 		}
 
+		// EXEC succeeded. Preserve its version and undo data even if the readback fails.
 		likeCount, saveCount, err := c.sumActionCounts(ctx, clipID)
-		if err != nil {
-			return nil, err
-		}
 		return &dominteraction.ActionResult{
+			Version:    version,
+			Undo:       undo,
 			ClipID:     clipID,
 			ActionType: actionType,
 			Active:     active,
 			Changed:    changed,
 			LikeCount:  likeCount,
 			SaveCount:  saveCount,
-		}, nil
+		}, err
 	}
 	return nil, fmt.Errorf("更新互动状态缓存冲突重试耗尽: %w", lastErr)
 }
@@ -494,39 +518,38 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 // sumActionCounts 返回 clip 当前可见的点赞/收藏计数：
 // base 基线（pf_clip_stats 种子值或重种子值）+ 16 分片增量，两类结果各自钳制为非负。
 func (c *FeedCache) sumActionCounts(ctx context.Context, clipID int64) (int64, int64, error) {
-	baseKey := actionBaseKey(clipID)
-	values, err := c.client.HMGet(ctx, baseKey, actionBaseFieldLike, actionBaseFieldSave).Result()
-	if err != nil {
-		return 0, 0, fmt.Errorf("读取互动计数基线失败: %w", err)
-	}
-	if values[0] == nil && values[1] == nil {
-		// 基线在读取瞬间缺失（TTL 到期或被删除）：先重种子化，避免只拿分片增量当总数。
-		if err := c.ensureActionBase(ctx, clipID); err != nil {
-			return 0, 0, err
-		}
-		if values, err = c.client.HMGet(ctx, baseKey, actionBaseFieldLike, actionBaseFieldSave).Result(); err != nil {
-			return 0, 0, fmt.Errorf("读取互动计数基线失败: %w", err)
+	// A repair may fold all deltas into the base. Read both in one Redis
+	// transaction so a reader cannot combine the old base with the new shards.
+	keys := make([]string, 0, 2*actionShardCount)
+	for _, kind := range []dominteraction.ActionType{dominteraction.ActionLike, dominteraction.ActionSave} {
+		for i := 0; i < actionShardCount; i++ {
+			keys = append(keys, actionCountKey(clipID, i, kind))
 		}
 	}
-
-	likeSum, err := sumActionShards(ctx, c.client, clipID, dominteraction.ActionLike)
-	if err != nil {
-		return 0, 0, err
+	for attempt := 0; attempt < 2; attempt++ {
+		var base, shards *redis.SliceCmd
+		_, err := c.client.TxPipelined(ctx, func(p redis.Pipeliner) error {
+			base = p.HMGet(ctx, actionBaseKey(clipID), actionBaseFieldLike, actionBaseFieldSave)
+			shards = p.MGet(ctx, keys...)
+			return nil
+		})
+		if err != nil {
+			return 0, 0, fmt.Errorf("read action totals: %w", err)
+		}
+		values := base.Val()
+		if values[0] == nil && values[1] == nil {
+			if err := c.ensureActionBase(ctx, clipID); err != nil {
+				return 0, 0, err
+			}
+			continue
+		}
+		totals := [2]int64{parseCountValue(values[0]), parseCountValue(values[1])}
+		for i, v := range shards.Val() {
+			totals[i/actionShardCount] += parseCountValue(v)
+		}
+		return max(totals[0], 0), max(totals[1], 0), nil
 	}
-	saveSum, err := sumActionShards(ctx, c.client, clipID, dominteraction.ActionSave)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	like := parseCountValue(values[0]) + likeSum
-	save := parseCountValue(values[1]) + saveSum
-	if like < 0 {
-		like = 0
-	}
-	if save < 0 {
-		save = 0
-	}
-	return like, save, nil
+	return 0, 0, ErrActionStateUnavailable
 }
 
 // ensureActionBase 确保 clip 的计数基线键存在，缺失时按「库种子 + 增量」重新种子化。

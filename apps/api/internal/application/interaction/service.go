@@ -20,6 +20,7 @@ type CommentListResult struct {
 
 // ActionChanged 是 interaction.action_changed 事件载荷，由 ActionWorker 消费落库。
 type ActionChanged struct {
+	Version        int64                     `json:"version,omitempty"`
 	UserID         int64                     `json:"user_id"`
 	ClipID         int64                     `json:"clip_id"`
 	ActionType     dominteraction.ActionType `json:"action_type"`
@@ -33,8 +34,14 @@ const TopicActionChanged = "interaction.action_changed"
 
 // ActionStateCache 是互动状态的 Redis 先行写入端口，由 infra/cache 实现。
 type ActionStateCache interface {
+	ActionCommitTracker
+	UndoAction(context.Context, int64, dominteraction.ActionChange, dominteraction.ActionUndo) error
 	// SetActionState 更新读者行为状态与分片计数，返回该 clip 的最新计数。
 	SetActionState(ctx context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool) (*dominteraction.ActionResult, error)
+}
+
+type ActionCommitTracker interface {
+	ActionsCommitted(context.Context, int64, []dominteraction.ActionChange) error
 }
 
 // ActionEventPublisher 是 action_changed 事件投递端口，由 infra/mq 实现。
@@ -218,13 +225,31 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 	var result *dominteraction.ActionResult
 	var err error
 	async := false
+	change := dominteraction.ActionChange{
+		UserID: userID, ActionType: actionType, Active: active, IdempotencyKey: idempotencyKey,
+		Version: time.Now().UnixNano(), // Fallback when Redis cannot assign a version.
+	}
 	if s.stateCache != nil && s.publisher != nil {
-		result, err = s.tryAsyncAction(ctx, userID, clipID, actionType, active, idempotencyKey)
+		result, err = s.tryAsyncAction(ctx, clipID, &change)
 		// 异步链路成功时 DB 写入由 ActionWorker 完成，热度随落库在 Worker 侧记录。
 		async = result != nil && err == nil
 	}
-	if result == nil && err == nil {
-		result, err = s.repo.SetAction(ctx, userID, clipID, actionType, active, idempotencyKey)
+	if !async {
+		receipt := result
+		result, err = s.repo.SetAction(ctx, clipID, change)
+		if receipt != nil && receipt.Version > 0 {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			var cleanupErr error
+			if err != nil {
+				cleanupErr = s.stateCache.UndoAction(cleanup, clipID, change, receipt.Undo)
+			} else {
+				cleanupErr = s.stateCache.ActionsCommitted(cleanup, clipID, []dominteraction.ActionChange{change})
+			}
+			if cleanupErr != nil {
+				log.Printf("action fallback cleanup clip=%d: %v", clipID, cleanupErr)
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -288,8 +313,9 @@ func hotScoreDelta(actionType dominteraction.ActionType, active bool) float64 {
 	return weight
 }
 
-// tryAsyncAction 依次写 Redis、发布事件；前置校验失败或任一步出错都返回 nil 让调用方回退同步落库。
-func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool, idempotencyKey string) (*dominteraction.ActionResult, error) {
+// tryAsyncAction returns a receipt on post-write errors so the fallback can commit or compensate.
+func (s *Service) tryAsyncAction(ctx context.Context, clipID int64, change *dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
+	userID, actionType, active, idempotencyKey := change.UserID, change.ActionType, change.Active, change.IdempotencyKey
 	// 缓存不校验 clip 是否存在，先在 DB 做一次轻量前置校验，保持不存在时仍返回 404。
 	exists, err := s.repo.ExistsPublished(ctx, clipID)
 	if err != nil {
@@ -302,12 +328,15 @@ func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, acti
 	}
 
 	result, err := s.stateCache.SetActionState(ctx, userID, clipID, actionType, active)
+	if result != nil && result.Version > 0 {
+		change.Version = result.Version
+	}
 	if err != nil {
 		log.Printf("warning: 互动状态写缓存失败，回退同步落库 (user_id=%d clip_id=%d): %v", userID, clipID, err)
-		return nil, nil
+		return result, err
 	}
-
 	event := ActionChanged{
+		Version:        change.Version,
 		UserID:         userID,
 		ClipID:         clipID,
 		ActionType:     actionType,
@@ -318,8 +347,8 @@ func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, acti
 	if err := s.publisher.PublishActionChanged(ctx, event); err != nil {
 		log.Printf("warning: action_changed 投递失败，回退同步落库 (user_id=%d clip_id=%d): %v", userID, clipID, err)
 		observeSideEffect(s.metrics, sideEffectActionEvent, err)
-		// 缓存已写入但事件未投递：状态由后续同键重试或读路径补偿，本次回退同步落库保证接口不丢写。
-		return nil, nil
+		// Preserve the Redis write receipt until synchronous fallback completes.
+		return result, err
 	}
 	observeSideEffect(s.metrics, sideEffectActionEvent, nil)
 	return result, nil
@@ -327,6 +356,11 @@ func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, acti
 
 // CreateComment 发表评论：内容校验后写入并返回评论与最新评论数。
 func (s *Service) CreateComment(ctx context.Context, userID, clipID int64, content, idempotencyKey string) (*dominteraction.Comment, int64, error) {
+	return s.CreateCommentWithReply(ctx, userID, clipID, content, idempotencyKey, 0)
+}
+
+// CreateCommentWithReply 使用 0 表示直接评论作品，其他值表示要回复的评论 ID。
+func (s *Service) CreateCommentWithReply(ctx context.Context, userID, clipID int64, content, idempotencyKey string, replyToCommentID int64) (*dominteraction.Comment, int64, error) {
 	if clipID <= 0 {
 		return nil, 0, dominteraction.ErrClipNotFound
 	}
@@ -337,6 +371,7 @@ func (s *Service) CreateComment(ctx context.Context, userID, clipID int64, conte
 	if err != nil {
 		return nil, 0, err
 	}
+	comment.ReplyToCommentID = replyToCommentID
 	created, total, err := s.repo.CreateComment(ctx, comment, idempotencyKey)
 	if err != nil {
 		return nil, 0, err
@@ -380,6 +415,11 @@ func (s *Service) DeleteComment(ctx context.Context, userID, commentID int64) (*
 
 // ListComments 按游标分页读取评论；limit 越界返回 ErrInvalidLimit，非正取默认值。
 func (s *Service) ListComments(ctx context.Context, clipID int64, cursorStr string, limit int) (*CommentListResult, error) {
+	return s.ListCommentPage(ctx, clipID, 0, cursorStr, limit)
+}
+
+// ListCommentPage 按顶级评论或指定评论串分别分页。
+func (s *Service) ListCommentPage(ctx context.Context, clipID, rootCommentID int64, cursorStr string, limit int) (*CommentListResult, error) {
 	if clipID <= 0 {
 		return nil, dominteraction.ErrClipNotFound
 	}
@@ -395,7 +435,7 @@ func (s *Service) ListComments(ctx context.Context, clipID int64, cursorStr stri
 	}
 
 	// 多取一条用于判定是否还有下一页，返回前截断。
-	items, err := s.repo.ListComments(ctx, clipID, cursor, limit+1)
+	items, err := s.repo.ListComments(ctx, clipID, rootCommentID, cursor, limit+1)
 	if err != nil {
 		return nil, err
 	}

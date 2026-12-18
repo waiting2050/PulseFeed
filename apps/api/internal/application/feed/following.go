@@ -4,6 +4,7 @@ package appfeed
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sort"
 
@@ -100,6 +101,9 @@ func (s *FollowingStrategy) Load(ctx context.Context, req *FeedRequest, cursor *
 
 	merged, err := s.loadMergedInbox(ctx, req.ViewerID, cursor, count)
 	if err != nil {
+		if errors.Is(err, domfeed.ErrFeedDatabaseBusy) {
+			return nil, err
+		}
 		// 缓存读失败回源 DB 联查，保证关注流可用性。
 		entries, fallbackErr := s.repo.ListFollowingPage(ctx, req.ViewerID, cursor, count)
 		if fallbackErr != nil {

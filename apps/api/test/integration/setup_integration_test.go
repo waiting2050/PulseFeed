@@ -92,6 +92,7 @@ func TestMain(m *testing.M) {
 		&infraimpression.ImpressionModel{},
 		&infraembedding.ClipEmbeddingModel{},
 		&infraaction.ActionModel{},
+		&infraaction.CommentModel{},
 		&infraplayback.QoSReportModel{},
 		&infraoutbox.EventModel{},
 		&infrarelation.FollowModel{},

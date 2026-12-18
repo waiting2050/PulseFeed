@@ -619,15 +619,15 @@ export const api = {
   // 单条内容查询支撑 /clip/:id 深链，列表里没有该条时用它补齐详情。
   getClip: (clipId) => request(`/clips/${clipId}`),
 
-  comments: (clipId, { limit = 20, cursor = '' } = {}) =>
-    request(`/clips/${clipId}/comments${buildQuery({ limit, cursor })}`),
+  comments: (clipId, { limit = 20, cursor = '', rootCommentId } = {}) =>
+    request(`/clips/${clipId}/comments${buildQuery({ limit, cursor, root_comment_id: rootCommentId })}`),
 
   // idempotencyKey 由调用方按「一次提交意图」生成并透传；缺省时 send() 仍会补一个。
-  createComment: (clipId, content, idempotencyKey) =>
+  createComment: (clipId, content, idempotencyKey, replyToCommentId) =>
     request(`/clips/${clipId}/comments`, {
       method: 'POST',
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
-      body: { content },
+      body: { content, reply_to_comment_id: replyToCommentId },
     }),
 
   like: (clipId, active) => request(`/clips/${clipId}/like`, { method: active ? 'PUT' : 'DELETE' }),
