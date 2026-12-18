@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"log"
 	"sync"
 	"time"
@@ -273,9 +272,6 @@ func (c *Client) Consume(ctx context.Context, queue string, handler func(context
 	}
 	defer closeConsumer()
 
-	// attempts 记录本消费循环内每条消息的失败次数；重投消息 body 不变，按内容哈希累计。
-	attempts := make(map[uint64]int)
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -288,7 +284,7 @@ func (c *Client) Consume(ctx context.Context, queue string, handler func(context
 				}
 				return fmt.Errorf("队列 %q 消费通道意外关闭", queue)
 			}
-			c.settle(ctx, queue, delivery, handler(ctx, delivery.Body), attempts)
+			c.settle(ctx, queue, delivery, handler(ctx, delivery.Body))
 		}
 	}
 }
@@ -310,7 +306,6 @@ func (c *Client) ConsumeBatch(ctx context.Context, queue string, maxBatch int, m
 	}
 	defer closeConsumer()
 
-	attempts := make(map[uint64]int)
 	batch := make([]amqp.Delivery, 0, maxBatch)
 
 	for {
@@ -357,7 +352,7 @@ func (c *Client) ConsumeBatch(ctx context.Context, queue string, maxBatch int, m
 		}
 		errs := handler(ctx, bodies)
 		for i := range batch {
-			c.settle(ctx, queue, batch[i], errs[i], attempts)
+			c.settle(ctx, queue, batch[i], errs[i])
 		}
 		batch = batch[:0]
 	}
@@ -396,19 +391,17 @@ func (c *Client) openConsumer(ctx context.Context, queue string, prefetch int) (
 
 // settle 按单条消息的处理结果执行 ack、重新入队或转入死信；
 // 死信转录失败时先重新入队再退避重试，避免“先 ack 后投递”造成消息丢失。
-func (c *Client) settle(ctx context.Context, queue string, delivery amqp.Delivery, handleErr error, attempts map[uint64]int) {
+func (c *Client) settle(ctx context.Context, queue string, delivery amqp.Delivery, handleErr error) {
 	if handleErr == nil {
-		delete(attempts, messageKey(delivery.Body))
 		if ackErr := delivery.Ack(false); ackErr != nil {
 			log.Printf("warning: 消息确认失败 (delivery_tag=%d): %v", delivery.DeliveryTag, ackErr)
 		}
 		return
 	}
 
-	key := messageKey(delivery.Body)
-	attempts[key]++
+	attempt := nextAttempt(delivery.Headers)
 	permanent := messaging.IsPermanent(handleErr)
-	exhausted := attempts[key] >= MaxDeliveryAttempts
+	exhausted := attempt >= MaxDeliveryAttempts
 	if permanent || exhausted {
 		reasonText := "不可重试"
 		deadReason := DeadReasonPermanent
@@ -418,7 +411,7 @@ func (c *Client) settle(ctx context.Context, queue string, delivery amqp.Deliver
 		}
 		// 主动转录到死信队列并补齐诊断头（原队列/原因/重试次数/错误），
 		// 只有 broker 确认接收才 ack 原消息，避免“先 ack 后投递”造成丢失。
-		if deadErr := c.forwardDeadLetter(ctx, queue, delivery, deadReason, attempts[key], handleErr); deadErr != nil {
+		if deadErr := c.forwardDeadLetter(ctx, queue, delivery, deadReason, attempt, handleErr); deadErr != nil {
 			log.Printf("error: 消费队列 %q 消息转入死信失败，重新入队避免丢失（%s, delivery_tag=%d）: %v",
 				queue, reasonText, delivery.DeliveryTag, deadErr)
 			if nackErr := delivery.Nack(false, true); nackErr != nil {
@@ -431,25 +424,82 @@ func (c *Client) settle(ctx context.Context, queue string, delivery amqp.Deliver
 			return
 		}
 		log.Printf("warning: 消费队列 %q 消息已转入死信队列（%s, 处理 %d 次, delivery_tag=%d）: %v",
-			queue, reasonText, attempts[key], delivery.DeliveryTag, handleErr)
+			queue, reasonText, attempt, delivery.DeliveryTag, handleErr)
 		if ackErr := delivery.Ack(false); ackErr != nil {
 			log.Printf("warning: 消息确认失败 (delivery_tag=%d): %v", delivery.DeliveryTag, ackErr)
 		}
-		delete(attempts, key)
 		return
 	}
 
-	// 可重试错误重新入队，超过 MaxDeliveryAttempts 后由上面的分支转入死信。
-	log.Printf("warning: 消费队列 %q 消息失败，重试 %d/%d 次 (delivery_tag=%d): %v",
-		queue, attempts[key], MaxDeliveryAttempts, delivery.DeliveryTag, handleErr)
-	if nackErr := delivery.Nack(false, true); nackErr != nil {
-		log.Printf("warning: 消息重新入队失败 (delivery_tag=%d): %v", delivery.DeliveryTag, nackErr)
+	// Nack alone cannot modify the retry header. Only acknowledge after the
+	// replacement has been confirmed AND routed to the original queue.
+	headers := amqp.Table{}
+	for k, v := range delivery.Headers {
+		headers[k] = v
+	}
+	headers[headerAttempts] = int32(attempt)
+	err := c.forwardConfirmed(ctx, "", queue, delivery, headers)
+	if err != nil {
+		log.Printf("retry publish failed queue=%q attempt=%d: %v", queue, attempt, err)
+		if e := delivery.Nack(false, true); e != nil {
+			log.Printf("retry nack: %v", e)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(deadLetterRetryDelay):
+		}
+		return
+	}
+	if err := delivery.Ack(false); err != nil {
+		log.Printf("retry source ack: %v", err)
 	}
 }
 
-// messageKey 用消息内容哈希标识一次投递，重投后内容不变因而可累计失败次数。
-func messageKey(body []byte) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write(body)
-	return h.Sum64()
+func nextAttempt(headers amqp.Table) int {
+	return min(max(0, headerInt(headers, headerAttempts)), MaxDeliveryAttempts-1) + 1
+}
+
+// A private channel isolates mandatory returns from concurrent publishers.
+// RabbitMQ sends basic.return before basic.ack for unroutable messages.
+func (c *Client) forwardConfirmed(ctx context.Context, exchange, routing string, d amqp.Delivery, headers amqp.Table) error {
+	if c.conn == nil || c.conn.IsClosed() {
+		return errors.New("RabbitMQ disconnected")
+	}
+	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
+	defer cancel()
+	ch, err := c.conn.Channel()
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
+	returned := ch.NotifyReturn(make(chan amqp.Return, 1))
+	if err = ch.Confirm(false); err != nil {
+		return err
+	}
+	confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, exchange, routing, true, false, amqp.Publishing{
+		DeliveryMode: amqp.Persistent, ContentType: d.ContentType, MessageId: d.MessageId, Timestamp: d.Timestamp,
+		Headers: headers, Body: d.Body, CorrelationId: d.CorrelationId, Type: d.Type,
+	})
+	if err != nil {
+		return err
+	}
+	if confirm == nil {
+		return errors.New("missing publish confirmation")
+	}
+	ok, err := confirm.WaitContext(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("broker rejected forwarded message")
+	}
+	select {
+	case ret, open := <-returned:
+		if !open {
+			return errors.New("forwarding channel closed")
+		}
+		return fmt.Errorf("forwarding returned: %d %s", ret.ReplyCode, ret.ReplyText)
+	default:
+		return nil
+	}
 }

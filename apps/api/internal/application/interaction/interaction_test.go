@@ -534,12 +534,38 @@ func (r *interactionFakeHotRecorder) RecordHotScore(_ context.Context, clipID in
 
 // interactionFakeStateCache 是 ActionStateCache 的内存替身，返回预设的结果或错误。
 type interactionFakeStateCache struct {
-	result *dominteraction.ActionResult
-	err    error
-	calls  int
+	undone, committed int64
+	result            *dominteraction.ActionResult
+	err               error
+	calls             int
 }
 
 // SetActionState 记录调用次数并返回预设值。
+func (c *interactionFakeStateCache) UndoAction(_ context.Context, _ int64, ch dominteraction.ActionChange, _ dominteraction.ActionUndo) error {
+	c.undone = ch.Version
+	return nil
+}
+func (c *interactionFakeStateCache) ActionsCommitted(_ context.Context, _ int64, changes []dominteraction.ActionChange) error {
+	c.committed = changes[0].Version
+	return nil
+}
+
+func TestPublishAndFallbackFailureCompensatesExactVersion(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		repo := newActionWorkerFake()
+		repo.failNext = fail
+		states := &interactionFakeStateCache{result: &dominteraction.ActionResult{Version: 42, Active: true, Changed: true}}
+		publisher := &interactionFakePublisher{err: errors.New("no confirmation")}
+		svc := appaction.New(repo, appaction.WithAsyncActionPipeline(states, publisher))
+		_, err := svc.Like(context.Background(), 7, 11, "failover")
+		if (err != nil) != fail || len(publisher.events) != 1 || publisher.events[0].Version != 42 {
+			t.Fatalf("unexpected fallback: %v %+v", err, publisher.events)
+		}
+		if fail && (states.undone != 42 || states.committed != 0) || !fail && (states.undone != 0 || states.committed != 42) {
+			t.Fatalf("wrong cleanup: %+v", states)
+		}
+	}
+}
 func (c *interactionFakeStateCache) SetActionState(_ context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool) (*dominteraction.ActionResult, error) {
 	c.calls++
 	if c.err != nil {

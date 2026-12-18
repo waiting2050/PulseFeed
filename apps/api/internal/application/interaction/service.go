@@ -34,8 +34,14 @@ const TopicActionChanged = "interaction.action_changed"
 
 // ActionStateCache 是互动状态的 Redis 先行写入端口，由 infra/cache 实现。
 type ActionStateCache interface {
+	ActionCommitTracker
+	UndoAction(context.Context, int64, dominteraction.ActionChange, dominteraction.ActionUndo) error
 	// SetActionState 更新读者行为状态与分片计数，返回该 clip 的最新计数。
 	SetActionState(ctx context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool) (*dominteraction.ActionResult, error)
+}
+
+type ActionCommitTracker interface {
+	ActionsCommitted(context.Context, int64, []dominteraction.ActionChange) error
 }
 
 // ActionEventPublisher 是 action_changed 事件投递端口，由 infra/mq 实现。
@@ -228,8 +234,22 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 		// 异步链路成功时 DB 写入由 ActionWorker 完成，热度随落库在 Worker 侧记录。
 		async = result != nil && err == nil
 	}
-	if result == nil && err == nil {
+	if !async {
+		receipt := result
 		result, err = s.repo.SetAction(ctx, clipID, change)
+		if receipt != nil && receipt.Version > 0 {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			var cleanupErr error
+			if err != nil {
+				cleanupErr = s.stateCache.UndoAction(cleanup, clipID, change, receipt.Undo)
+			} else {
+				cleanupErr = s.stateCache.ActionsCommitted(cleanup, clipID, []dominteraction.ActionChange{change})
+			}
+			if cleanupErr != nil {
+				log.Printf("action fallback cleanup clip=%d: %v", clipID, cleanupErr)
+			}
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -293,7 +313,7 @@ func hotScoreDelta(actionType dominteraction.ActionType, active bool) float64 {
 	return weight
 }
 
-// tryAsyncAction 依次写 Redis、发布事件；前置校验失败或任一步出错都返回 nil 让调用方回退同步落库。
+// tryAsyncAction returns a receipt on post-write errors so the fallback can commit or compensate.
 func (s *Service) tryAsyncAction(ctx context.Context, clipID int64, change *dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
 	userID, actionType, active, idempotencyKey := change.UserID, change.ActionType, change.Active, change.IdempotencyKey
 	// 缓存不校验 clip 是否存在，先在 DB 做一次轻量前置校验，保持不存在时仍返回 404。
@@ -308,14 +328,12 @@ func (s *Service) tryAsyncAction(ctx context.Context, clipID int64, change *domi
 	}
 
 	result, err := s.stateCache.SetActionState(ctx, userID, clipID, actionType, active)
+	if result != nil && result.Version > 0 {
+		change.Version = result.Version
+	}
 	if err != nil {
 		log.Printf("warning: 互动状态写缓存失败，回退同步落库 (user_id=%d clip_id=%d): %v", userID, clipID, err)
-		return nil, nil
-	}
-
-	// Reuse the exact event version if publishing fails after broker acceptance.
-	if result.Version > 0 {
-		change.Version = result.Version
+		return result, err
 	}
 	event := ActionChanged{
 		Version:        change.Version,
@@ -329,8 +347,8 @@ func (s *Service) tryAsyncAction(ctx context.Context, clipID int64, change *domi
 	if err := s.publisher.PublishActionChanged(ctx, event); err != nil {
 		log.Printf("warning: action_changed 投递失败，回退同步落库 (user_id=%d clip_id=%d): %v", userID, clipID, err)
 		observeSideEffect(s.metrics, sideEffectActionEvent, err)
-		// 缓存已写入但事件未投递：状态由后续同键重试或读路径补偿，本次回退同步落库保证接口不丢写。
-		return nil, nil
+		// Preserve the Redis write receipt until synchronous fallback completes.
+		return result, err
 	}
 	observeSideEffect(s.metrics, sideEffectActionEvent, nil)
 	return result, nil

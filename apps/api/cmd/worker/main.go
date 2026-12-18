@@ -75,12 +75,13 @@ func main() {
 
 	// 发布扇出与互动热度共用同一个 Redis 缓存实现。
 	redisClient := infracache.New(cfg.Redis)
-	feedCache := infracache.NewFeedCache(redisClient)
+	feedCache := infracache.NewFeedCache(redisClient, infracache.WithActionStatsReader(infrafeed.New(gormDB)))
 
 	// 互动落库 Worker：热度分钟桶在 DB 提交成功后累加，写入失败只记日志与指标，
 	// 不影响消息 ack（DB 状态已幂等，重投也无法补写热度）。
 	actionWorker := appaction.NewActionWorker(infraaction.New(gormDB),
 		appaction.WithActionHotScoreRecorder(feedCache),
+		appaction.WithActionCommitTracker(feedCache),
 		appaction.WithActionWorkerMetrics(workerMetrics),
 	)
 
@@ -113,6 +114,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go feedCache.RunActionRepairs(ctx)
 
 	go func() {
 		if err := inframetrics.RunServer(*metricsAddr, workerMetrics.Registry()); err != nil {
