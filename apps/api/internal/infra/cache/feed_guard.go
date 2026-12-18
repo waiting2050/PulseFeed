@@ -44,21 +44,16 @@ func (g *FeedGuard) AllowIP(ctx context.Context, clientIP string) (bool, time.Du
 	return g.allow(ctx, feedIPKeyPrefix+clientIP, feedIPLimit)
 }
 
-// allow 执行一次 INCR + 首次 EXPIRE 的固定窗口计数。
+// allow 原子递增固定窗口计数，并为没有过期时间的键设置窗口。
 // 返回 (allowed, retryAfter, err)：err 非 nil 表示 Redis 故障，调用方必须 fail-open；
 // 拒绝时 retryAfter 取键的剩余 TTL，用于 Retry-After 响应头。
 func (g *FeedGuard) allow(ctx context.Context, key string, limit int) (bool, time.Duration, error) {
 	if g == nil || g.client == nil {
 		return true, 0, nil
 	}
-	count, err := g.client.Incr(ctx, key).Result()
+	count, err := incrementWindow(ctx, g.client, key, feedWindow)
 	if err != nil {
 		return true, 0, err
-	}
-	if count == 1 {
-		if err := g.client.Expire(ctx, key, feedWindow).Err(); err != nil {
-			return true, 0, err
-		}
 	}
 	if count > int64(limit) {
 		retryAfter, err := g.client.TTL(ctx, key).Result()

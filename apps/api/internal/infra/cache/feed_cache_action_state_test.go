@@ -230,3 +230,22 @@ func countNonZero(values []int64) int {
 	}
 	return count
 }
+
+func TestActionVersionAdvancesWithoutDoubleCounting(t *testing.T) {
+	cache, server := newActionTestCache(t)
+	key := actionStateKey(11, 7, dominteraction.ActionLike)
+	// Simulate another API instance whose wall clock was ahead.
+	const start int64 = 2000000000000000000
+	if err := server.Set(key+":version", strconv.FormatInt(start, 10)); err != nil {
+		t.Fatal(err)
+	}
+	for i, active := range []bool{true, true, false} {
+		result, err := cache.SetActionState(context.Background(), 7, 11, dominteraction.ActionLike, active)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Version != start+int64(i+1) || result.Changed != (i != 1) {
+			t.Fatalf("step %d: %+v", i, result)
+		}
+	}
+}

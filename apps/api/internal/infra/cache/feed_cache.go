@@ -377,6 +377,20 @@ func (c *FeedCache) SetStats(ctx context.Context, stats map[int64]*domfeed.Entry
 	}
 }
 
+// Reserve the version inside EXEC, including for same-state requests. Compare
+// decimal strings because Lua numbers cannot represent Unix nanoseconds exactly.
+// Redis INCR preserves int64 precision. Return GET rather than a Lua number.
+const nextActionVersion = `
+local old = redis.call("GET", KEYS[1])
+local now = ARGV[1]
+if not old or #old < #now or (#old == #now and old < now) then
+    redis.call("SET", KEYS[1], now)
+    return now
+end
+redis.call("INCR", KEYS[1])
+return redis.call("GET", KEYS[1])
+`
+
 // SetActionState 以 WATCH + 事务管道更新读者对某个 clip 的行为状态，
 // 仅在状态真正变化时按用户散列累加/累减 16 分片增量；返回「DB 基线 + 分片增量」的最新计数。
 // Redis 未启用时返回 ErrActionStateUnavailable，由调用方回退同步落库。
@@ -394,6 +408,8 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 	}
 
 	stateKey := actionStateKey(clipID, userID, actionType)
+	versionKey := stateKey + ":version"
+	var version int64
 	target := "0"
 	if active {
 		target = "1"
@@ -410,21 +426,13 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 	changed := false
 	for attempt := 0; attempt < actionStateAttempts; attempt++ {
 		err := c.client.Watch(ctx, func(tx *redis.Tx) error {
-			raw, getErr := tx.Get(ctx, stateKey).Result()
-			switch {
-			case getErr == nil:
-			case errors.Is(getErr, redis.Nil):
-				raw = ""
-			default:
-				return getErr
+			raw, err := tx.Get(ctx, stateKey).Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return err
 			}
 			exists := raw != ""
 			current := raw == "1"
-			if exists && current == active {
-				// 状态未变化：无需写事务，幂等返回当前计数。
-				return nil
-			}
-
+			same := exists && current == active
 			delta := int64(0)
 			switch {
 			case active && !current:
@@ -443,7 +451,12 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 				}
 			}
 
+			var next *redis.Cmd
 			_, txErr := tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				next = pipe.Eval(ctx, nextActionVersion, []string{versionKey}, time.Now().UnixNano())
+				if same {
+					return nil
+				}
 				pipe.Set(ctx, stateKey, target, 0)
 				countKey := actionCountKey(clipID, actionShard(userID), actionType)
 				if delta != 0 {
@@ -462,8 +475,9 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 			if txErr != nil {
 				return txErr
 			}
-			changed = true
-			return nil
+			version, err = next.Int64()
+			changed = !same
+			return err
 		}, stateKey)
 		if errors.Is(err, redis.TxFailedErr) {
 			// 并发写入同一状态键：重新 WATCH 后按最新状态重算增量。
@@ -480,6 +494,7 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 			return nil, err
 		}
 		return &dominteraction.ActionResult{
+			Version:    version,
 			ClipID:     clipID,
 			ActionType: actionType,
 			Active:     active,

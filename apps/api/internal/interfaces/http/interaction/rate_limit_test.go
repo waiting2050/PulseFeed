@@ -23,7 +23,8 @@ type limitTestRepo struct {
 }
 
 // SetAction 返回成功结果并计数。
-func (r *limitTestRepo) SetAction(_ context.Context, _ int64, clipID int64, actionType dominteraction.ActionType, active bool, _ string) (*dominteraction.ActionResult, error) {
+func (r *limitTestRepo) SetAction(_ context.Context, clipID int64, change dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
+	actionType, active := change.ActionType, change.Active
 	r.setActionCalls++
 	return &dominteraction.ActionResult{ClipID: clipID, ActionType: actionType, Active: active, Changed: true, LikeCount: 1}, nil
 }
@@ -32,7 +33,7 @@ func (r *limitTestRepo) SetAction(_ context.Context, _ int64, clipID int64, acti
 func (r *limitTestRepo) ApplyBatch(ctx context.Context, clipID int64, changes []dominteraction.ActionChange) ([]dominteraction.BatchActionResult, error) {
 	results := make([]dominteraction.BatchActionResult, len(changes))
 	for i, change := range changes {
-		if _, err := r.SetAction(ctx, change.UserID, clipID, change.ActionType, change.Active, change.IdempotencyKey); err != nil {
+		if _, err := r.SetAction(ctx, clipID, change); err != nil {
 			return nil, err
 		}
 		results[i].Changed = true

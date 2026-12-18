@@ -65,6 +65,15 @@ func (w *ActionWorker) Name() string {
 
 // Handle 解析事件并调用仓储；格式错误与领域终态错误标记为不可重试（转入死信），
 // 其余错误交给 MQ 重新入队。
+func (event ActionChanged) change() dominteraction.ActionChange {
+	v := event.Version
+	// Existing messages predate the explicit version field.
+	if v == 0 && !event.OccurredAt.IsZero() {
+		v = event.OccurredAt.UnixNano()
+	}
+	return dominteraction.ActionChange{UserID: event.UserID, ActionType: event.ActionType, Active: event.Active, IdempotencyKey: event.IdempotencyKey, Version: v}
+}
+
 func (w *ActionWorker) Handle(ctx context.Context, body []byte) error {
 	var event ActionChanged
 	if err := json.Unmarshal(body, &event); err != nil {
@@ -79,7 +88,7 @@ func (w *ActionWorker) Handle(ctx context.Context, body []byte) error {
 			event.UserID, event.ClipID, event.ActionType))
 	}
 
-	result, err := w.repo.SetAction(ctx, event.UserID, event.ClipID, event.ActionType, event.Active, event.IdempotencyKey)
+	result, err := w.repo.SetAction(ctx, event.ClipID, event.change())
 	if err != nil {
 		if isTerminalActionError(err) {
 			// clip 已删除等终态错误：重试无意义，标记不可重试并转入死信队列。
@@ -168,12 +177,7 @@ func (w *ActionWorker) HandleBatch(ctx context.Context, bodies [][]byte) []error
 func (w *ActionWorker) applyBatchGroup(ctx context.Context, clipID int64, items []actionBatchItem, errs []error) {
 	changes := make([]dominteraction.ActionChange, len(items))
 	for i, item := range items {
-		changes[i] = dominteraction.ActionChange{
-			UserID:         item.event.UserID,
-			ActionType:     item.event.ActionType,
-			Active:         item.event.Active,
-			IdempotencyKey: item.event.IdempotencyKey,
-		}
+		changes[i] = item.event.change()
 	}
 
 	results, err := w.repo.ApplyBatch(ctx, clipID, changes)

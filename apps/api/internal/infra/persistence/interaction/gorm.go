@@ -32,38 +32,53 @@ func New(db *gorm.DB) *Repository {
 	return &Repository{db: db}
 }
 
+// writeAction serializes changes on the unique action row. Keep the watermark
+// update separate: RowsAffected must reflect only a real status transition.
+func writeAction(tx *gorm.DB, clipID int64, c dominteraction.ActionChange) (int64, error) {
+	desired := dominteraction.StatusCanceled
+	if c.Active {
+		desired = dominteraction.StatusActive
+	}
+	out := tx.Exec(`INSERT INTO pf_actions (user_id, clip_id, action_type, status, idempotency_key, action_version, created_at, updated_at)
+SELECT ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3) FROM pf_clips WHERE id = ? AND status = ?
+ON DUPLICATE KEY UPDATE
+  idempotency_key = IF((action_version = 0 OR action_version < ?) AND pf_actions.status <> ? AND ? <> '', ?, pf_actions.idempotency_key),
+  updated_at = IF((action_version = 0 OR action_version < ?) AND pf_actions.status <> ?, CURRENT_TIMESTAMP(3), pf_actions.updated_at),
+  status = IF(action_version = 0 OR action_version < ?, ?, pf_actions.status)`,
+		c.UserID, clipID, string(c.ActionType), desired, c.IdempotencyKey, c.Version, clipID, domclip.StatusPublished,
+		c.Version, desired, c.IdempotencyKey, c.IdempotencyKey, c.Version, desired, c.Version, desired)
+	if out.Error != nil {
+		return 0, out.Error
+	}
+	if out.RowsAffected != 1 && c.Version > 0 {
+		// The upsert holds the row lock until commit, including a same-state write.
+		err := tx.Exec(`UPDATE pf_actions SET action_version = ?
+ WHERE user_id = ? AND clip_id = ? AND action_type = ? AND action_version < ? AND status = ?`, c.Version, c.UserID, clipID, string(c.ActionType), c.Version, desired).Error
+		if err != nil {
+			return 0, err
+		}
+	}
+	return out.RowsAffected, nil
+}
+
 // SetAction 把行为置为目标状态：由 uk_user_clip_type 唯一索引承担幂等，
 // 一次条件插入的影响行数即可区分“首次写入 / 状态翻转 / 重复操作”，
 // 不再先查后写，也不再对 pf_clips 加行锁；计数由数据库原子增减。
-func (r *Repository) SetAction(ctx context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool, idempotencyKey string) (*dominteraction.ActionResult, error) {
+func (r *Repository) SetAction(ctx context.Context, clipID int64, change dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
+	actionType, active := change.ActionType, change.Active
 	if !actionType.Valid() {
 		return nil, dominteraction.ErrInvalidActionType
 	}
-	desired := dominteraction.StatusCanceled
-	if active {
-		desired = dominteraction.StatusActive
-	}
-
 	result := &dominteraction.ActionResult{ClipID: clipID, ActionType: actionType, Active: active}
 	// READ COMMITTED 下条件插入对 pf_clips 只做一致性读、不取共享锁，
 	// 避免为了“作品可互动”校验重新引入行锁。
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 1 = 新增行为，2 = 已有行为状态翻转，0 = 重复操作或作品不可互动。
-		outcome := tx.Exec(
-			`INSERT INTO pf_actions (user_id, clip_id, action_type, status, idempotency_key, created_at, updated_at)
-SELECT ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3) FROM pf_clips WHERE id = ? AND status = ?
-ON DUPLICATE KEY UPDATE
-  idempotency_key = IF(pf_actions.status <> ?, IF(? = '', pf_actions.idempotency_key, ?), pf_actions.idempotency_key),
-  updated_at = IF(pf_actions.status <> ?, CURRENT_TIMESTAMP(3), pf_actions.updated_at),
-  status = ?`,
-			userID, clipID, string(actionType), desired, idempotencyKey, clipID, domclip.StatusPublished,
-			desired, idempotencyKey, idempotencyKey, desired, desired,
-		)
-		if outcome.Error != nil {
-			return outcome.Error
+		rows, err := writeAction(tx, clipID, change)
+		if err != nil {
+			return err
 		}
-
-		switch outcome.RowsAffected {
+		switch rows {
 		case 1:
 			// 首次行为：仅“启用”递增计数，首次取消保持计数稳定。
 			result.Changed = active
@@ -84,7 +99,7 @@ ON DUPLICATE KEY UPDATE
 			result.Changed = true
 		default:
 			// 影响 0 行：要么状态本就一致（幂等），要么作品不存在/非发布态。
-			return fillUnchangedResult(tx, clipID, result)
+			return fillUnchangedResult(tx, clipID, change.UserID, result)
 		}
 
 		like, save, err := readStats(tx, clipID)
@@ -119,26 +134,11 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 			if !changes[i].ActionType.Valid() {
 				return dominteraction.ErrInvalidActionType
 			}
-			desired := dominteraction.StatusCanceled
-			if changes[i].Active {
-				desired = dominteraction.StatusActive
+			rows, err := writeAction(tx, clipID, changes[i])
+			if err != nil {
+				return err
 			}
-
-			outcome := tx.Exec(
-				`INSERT INTO pf_actions (user_id, clip_id, action_type, status, idempotency_key, created_at, updated_at)
-SELECT ?, ?, ?, ?, ?, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3) FROM pf_clips WHERE id = ? AND status = ?
-ON DUPLICATE KEY UPDATE
-  idempotency_key = IF(pf_actions.status <> ?, IF(? = '', pf_actions.idempotency_key, ?), pf_actions.idempotency_key),
-  updated_at = IF(pf_actions.status <> ?, CURRENT_TIMESTAMP(3), pf_actions.updated_at),
-  status = ?`,
-				changes[i].UserID, clipID, string(changes[i].ActionType), desired, changes[i].IdempotencyKey, clipID, domclip.StatusPublished,
-				desired, changes[i].IdempotencyKey, changes[i].IdempotencyKey, desired, desired,
-			)
-			if outcome.Error != nil {
-				return outcome.Error
-			}
-
-			switch outcome.RowsAffected {
+			switch rows {
 			case 1:
 				// 首次行为：仅“启用”递增计数，首次取消保持计数稳定。
 				results[i].Changed = changes[i].Active
@@ -527,19 +527,21 @@ ON DUPLICATE KEY UPDATE %s = GREATEST(%s + ?, 0), updated_at = CURRENT_TIMESTAMP
 
 // fillUnchangedResult 处理条件插入影响 0 行的情况：
 // 作品不存在或非发布态返回 ErrClipNotFound，否则是重复操作，直接回填当前计数。
-func fillUnchangedResult(tx *gorm.DB, clipID int64, result *dominteraction.ActionResult) error {
+func fillUnchangedResult(tx *gorm.DB, clipID, userID int64, result *dominteraction.ActionResult) error {
 	var snapshot struct {
-		Status    int
-		LikeCount int64
-		SaveCount int64
+		ActionStatus int
+		Status       int
+		LikeCount    int64
+		SaveCount    int64
 	}
 	err := tx.Raw(
-		`SELECT c.status AS status,
+		`SELECT c.status AS status, a.status AS action_status,
        COALESCE(s.like_count, 0) AS like_count,
        COALESCE(s.save_count, 0) AS save_count
 FROM pf_clips c
+LEFT JOIN pf_actions a ON a.clip_id=c.id AND a.user_id=? AND a.action_type=?
 LEFT JOIN pf_clip_stats s ON s.clip_id = c.id
-WHERE c.id = ?`, clipID,
+WHERE c.id = ?`, userID, string(result.ActionType), clipID,
 	).Scan(&snapshot).Error
 	if err != nil {
 		return err
@@ -547,6 +549,7 @@ WHERE c.id = ?`, clipID,
 	if snapshot.Status != domclip.StatusPublished {
 		return dominteraction.ErrClipNotFound
 	}
+	result.Active = snapshot.ActionStatus == dominteraction.StatusActive
 	result.LikeCount = snapshot.LikeCount
 	result.SaveCount = snapshot.SaveCount
 	return nil

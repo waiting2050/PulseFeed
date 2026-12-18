@@ -56,6 +56,7 @@ type Action struct {
 // ActionResult 是行为状态变更后的回执，携带该 clip 的最新计数；
 // Changed 标记本次调用是否真正发生了状态翻转，供热度桶只在计数变化时累加。
 type ActionResult struct {
+	Version    int64 `json:"-"`
 	ClipID     int64
 	ActionType ActionType
 	Active     bool

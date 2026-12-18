@@ -54,14 +54,9 @@ func (g *LoginGuard) allow(ctx context.Context, key string, limit int) (bool, er
 	if g == nil || g.client == nil {
 		return true, nil
 	}
-	count, err := g.client.Incr(ctx, key).Result()
+	count, err := incrementWindow(ctx, g.client, key, loginWindow)
 	if err != nil {
 		return true, err
-	}
-	if count == 1 {
-		if err := g.client.Expire(ctx, key, loginWindow).Err(); err != nil {
-			return true, err
-		}
 	}
 	if count > int64(limit) {
 		return false, nil

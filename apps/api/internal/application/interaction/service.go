@@ -20,6 +20,7 @@ type CommentListResult struct {
 
 // ActionChanged 是 interaction.action_changed 事件载荷，由 ActionWorker 消费落库。
 type ActionChanged struct {
+	Version        int64                     `json:"version,omitempty"`
 	UserID         int64                     `json:"user_id"`
 	ClipID         int64                     `json:"clip_id"`
 	ActionType     dominteraction.ActionType `json:"action_type"`
@@ -218,13 +219,17 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 	var result *dominteraction.ActionResult
 	var err error
 	async := false
+	change := dominteraction.ActionChange{
+		UserID: userID, ActionType: actionType, Active: active, IdempotencyKey: idempotencyKey,
+		Version: time.Now().UnixNano(), // Fallback when Redis cannot assign a version.
+	}
 	if s.stateCache != nil && s.publisher != nil {
-		result, err = s.tryAsyncAction(ctx, userID, clipID, actionType, active, idempotencyKey)
+		result, err = s.tryAsyncAction(ctx, clipID, &change)
 		// 异步链路成功时 DB 写入由 ActionWorker 完成，热度随落库在 Worker 侧记录。
 		async = result != nil && err == nil
 	}
 	if result == nil && err == nil {
-		result, err = s.repo.SetAction(ctx, userID, clipID, actionType, active, idempotencyKey)
+		result, err = s.repo.SetAction(ctx, clipID, change)
 	}
 	if err != nil {
 		return nil, err
@@ -289,7 +294,8 @@ func hotScoreDelta(actionType dominteraction.ActionType, active bool) float64 {
 }
 
 // tryAsyncAction 依次写 Redis、发布事件；前置校验失败或任一步出错都返回 nil 让调用方回退同步落库。
-func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool, idempotencyKey string) (*dominteraction.ActionResult, error) {
+func (s *Service) tryAsyncAction(ctx context.Context, clipID int64, change *dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
+	userID, actionType, active, idempotencyKey := change.UserID, change.ActionType, change.Active, change.IdempotencyKey
 	// 缓存不校验 clip 是否存在，先在 DB 做一次轻量前置校验，保持不存在时仍返回 404。
 	exists, err := s.repo.ExistsPublished(ctx, clipID)
 	if err != nil {
@@ -307,7 +313,12 @@ func (s *Service) tryAsyncAction(ctx context.Context, userID, clipID int64, acti
 		return nil, nil
 	}
 
+	// Reuse the exact event version if publishing fails after broker acceptance.
+	if result.Version > 0 {
+		change.Version = result.Version
+	}
 	event := ActionChanged{
+		Version:        change.Version,
 		UserID:         userID,
 		ClipID:         clipID,
 		ActionType:     actionType,

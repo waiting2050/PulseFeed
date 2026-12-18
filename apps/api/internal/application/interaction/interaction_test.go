@@ -67,7 +67,9 @@ func (f *interactionFake) adjust(clipID int64, actionType dominteraction.ActionT
 }
 
 // SetAction 内存实现：仅状态翻转时调整计数，重复调用不改变计数。
-func (f *interactionFake) SetAction(_ context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool, idempotencyKey string) (*dominteraction.ActionResult, error) {
+func (f *interactionFake) SetAction(_ context.Context, clipID int64, change dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
+	idempotencyKey := change.IdempotencyKey
+	userID, actionType, active := change.UserID, change.ActionType, change.Active
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
@@ -120,7 +122,7 @@ func (f *interactionFake) SetAction(_ context.Context, userID, clipID int64, act
 func (f *interactionFake) ApplyBatch(ctx context.Context, clipID int64, changes []dominteraction.ActionChange) ([]dominteraction.BatchActionResult, error) {
 	results := make([]dominteraction.BatchActionResult, len(changes))
 	for i, change := range changes {
-		result, err := f.SetAction(ctx, change.UserID, clipID, change.ActionType, change.Active, change.IdempotencyKey)
+		result, err := f.SetAction(ctx, clipID, change)
 		if err != nil {
 			return nil, err
 		}

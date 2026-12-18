@@ -7,8 +7,10 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	appaction "pulsefeed/internal/application/interaction"
 	"sync"
 	"testing"
 	"time"
@@ -73,8 +75,7 @@ func TestActionConcurrentSameUserLike(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			results[i], errs[i] = repo.SetAction(ctx, 9311, clipID, dominteraction.ActionLike, true,
-				uniqueKey(fmt.Sprintf("it-dup-%d", i)))
+			results[i], errs[i] = repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: 9311, ActionType: dominteraction.ActionLike, Active: true, IdempotencyKey: uniqueKey(fmt.Sprintf("it-dup-%d", i))})
 		}(i)
 	}
 	close(start)
@@ -115,8 +116,7 @@ func TestActionConcurrentMultiUserLike(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			_, errs[i] = repo.SetAction(ctx, int64(9400+i), clipID, dominteraction.ActionLike, true,
-				uniqueKey(fmt.Sprintf("it-multi-%d", i)))
+			_, errs[i] = repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: int64(9400 + i), ActionType: dominteraction.ActionLike, Active: true, IdempotencyKey: uniqueKey(fmt.Sprintf("it-multi-%d", i))})
 		}(i)
 	}
 	close(start)
@@ -148,8 +148,7 @@ func TestActionLikeWithClipDelete(t *testing.T) {
 			t.Fatalf("删除 clip 失败: %v", err)
 		}
 
-		if _, err := repo.SetAction(ctx, 9511, clipID, dominteraction.ActionLike, true,
-			uniqueKey("it-delete-first")); !errors.Is(err, dominteraction.ErrClipNotFound) {
+		if _, err := repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: 9511, ActionType: dominteraction.ActionLike, Active: true, IdempotencyKey: uniqueKey("it-delete-first")}); !errors.Is(err, dominteraction.ErrClipNotFound) {
 			t.Fatalf("非发布态点赞期望 ErrClipNotFound，实际 %v", err)
 		}
 		if like, save := readClipStats(t, clipID); like != 0 || save != 0 {
@@ -173,8 +172,7 @@ func TestActionLikeWithClipDelete(t *testing.T) {
 			go func(i int) {
 				defer wg.Done()
 				<-start
-				_, errs[i] = repo.SetAction(ctx, int64(9600+i), clipID, dominteraction.ActionLike, true,
-					uniqueKey(fmt.Sprintf("it-race-%d", i)))
+				_, errs[i] = repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: int64(9600 + i), ActionType: dominteraction.ActionLike, Active: true, IdempotencyKey: uniqueKey(fmt.Sprintf("it-race-%d", i))})
 			}(i)
 		}
 		wg.Add(1)
@@ -207,8 +205,7 @@ func TestActionLikeWithClipDelete(t *testing.T) {
 		}
 
 		// 删除已提交后的新点赞必须返回 404，且不改动计数。
-		if _, err := repo.SetAction(ctx, 9700, clipID, dominteraction.ActionLike, true,
-			uniqueKey("it-after-delete")); !errors.Is(err, dominteraction.ErrClipNotFound) {
+		if _, err := repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: 9700, ActionType: dominteraction.ActionLike, Active: true, IdempotencyKey: uniqueKey("it-after-delete")}); !errors.Is(err, dominteraction.ErrClipNotFound) {
 			t.Fatalf("删除后点赞期望 ErrClipNotFound，实际 %v", err)
 		}
 		if like, _ := readClipStats(t, clipID); like != accepted {
@@ -241,8 +238,7 @@ func TestActionIdempotentPathsOnDB(t *testing.T) {
 		{"取消再点赞", true, 11, true},
 	}
 	for _, step := range steps {
-		result, err := repo.SetAction(ctx, userID, clipID, dominteraction.ActionLike, step.active,
-			uniqueKey(step.name))
+		result, err := repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: userID, ActionType: dominteraction.ActionLike, Active: step.active, IdempotencyKey: uniqueKey(step.name)})
 		if err != nil {
 			t.Fatalf("%s失败: %v", step.name, err)
 		}
@@ -268,13 +264,83 @@ func TestActionIdempotentPathsOnDB(t *testing.T) {
 		{"重复收藏", true, 1},
 		{"取消收藏", false, 0},
 	} {
-		result, err := repo.SetAction(ctx, userID, clipID, dominteraction.ActionSave, step.active,
-			uniqueKey(step.name))
+		result, err := repo.SetAction(ctx, clipID, dominteraction.ActionChange{UserID: userID, ActionType: dominteraction.ActionSave, Active: step.active, IdempotencyKey: uniqueKey(step.name)})
 		if err != nil {
 			t.Fatalf("%s失败: %v", step.name, err)
 		}
 		if result.SaveCount != step.wantSave {
 			t.Fatalf("%s 返回 save_count=%d，期望 %d", step.name, result.SaveCount, step.wantSave)
 		}
+	}
+}
+
+func TestActionOrderAcrossConsumers(t *testing.T) {
+	id := seedActionClip(t, 9921, "ordered actions")
+	repo := infraaction.New(testDB)
+	ctx := context.Background()
+	change := func(v int64, active bool) dominteraction.ActionChange {
+		return dominteraction.ActionChange{UserID: 999, ActionType: dominteraction.ActionLike, Active: active, Version: v}
+	}
+	// Newer cancellation arrives first, then a delayed like and its retry.
+	for _, c := range []dominteraction.ActionChange{change(2, false), change(1, true), change(1, true)} {
+		result, err := repo.SetAction(ctx, id, c)
+		if err != nil || result.Changed || result.Active {
+			t.Fatalf("unexpected transition: %+v %v", result, err)
+		}
+	}
+	results, err := repo.ApplyBatch(ctx, id, []dominteraction.ActionChange{
+		change(3, true), change(5, true), change(4, false), change(5, true), change(0, false),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range results {
+		if r.Changed != (i == 0) {
+			t.Fatalf("unexpected changes: %+v", results)
+		}
+	}
+	if n, _ := readClipStats(t, id); n != 1 {
+		t.Fatalf("likes=%d want 1", n)
+	}
+	result, err := repo.SetAction(ctx, id, change(6, false))
+	if err != nil || !result.Changed || result.LikeCount != 0 {
+		t.Fatalf("final cancel: %+v %v", result, err)
+	}
+	var row infraaction.ActionModel
+	if err := testDB.Where("clip_id = ?", id).Take(&row).Error; err != nil || row.Version != 6 || row.Status != dominteraction.StatusCanceled {
+		t.Fatalf("row=%+v err=%v", row, err)
+	}
+}
+
+func TestActionOrderWorkerReplay(t *testing.T) {
+	id := seedActionClip(t, 9922, "worker replay")
+	worker := appaction.NewActionWorker(infraaction.New(testDB))
+	ctx := context.Background()
+	body := func(v int64, active bool) []byte {
+		data, err := json.Marshal(appaction.ActionChanged{UserID: 11, ClipID: id, ActionType: dominteraction.ActionSave, Active: active, Version: v, OccurredAt: time.Unix(0, 5)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if err := worker.Handle(ctx, body(9, false)); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range worker.HandleBatch(ctx, [][]byte{body(8, true), body(10, true), body(10, true)}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range []int64{9, 0} {
+		if err := worker.Handle(ctx, body(v, false)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, n := readClipStats(t, id); n != 1 {
+		t.Fatalf("saves=%d want 1", n)
+	}
+	var row infraaction.ActionModel
+	if err := testDB.Where("clip_id = ?", id).Take(&row).Error; err != nil || row.Version != 10 || row.Status != dominteraction.StatusActive {
+		t.Fatalf("row=%+v err=%v", row, err)
 	}
 }
