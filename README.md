@@ -1,35 +1,76 @@
-<p align="center">
-  <img src="docs/screenshots/pulsefeed.svg" alt="PulseFeed · Go 短视频内容分发与推荐系统" width="740">
-</p>
-
-<p align="center"><strong>一个视频发布后，怎么可靠地送到关注者手里？</strong></p>
+![PulseFeed · Go 短视频分发与推荐系统，桌面与移动端预览](docs/screenshots/cover.webp)
 
 <p align="center">
-  <a href="#tour">看演示</a> · <a href="#design">看发布与分发</a> · <a href="#quickstart">本地启动</a> · <a href="docs/verification-2026-12-19.md">看实测</a>
+  <a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="#tour">产品演示</a>　·　<a href="#quickstart">本地启动</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Go 1.22" src="https://img.shields.io/badge/Go-1.22-087F96?logo=go&amp;logoColor=white">
-  <img alt="React 18" src="https://img.shields.io/badge/React-18-242833?logo=react">
-</p>
+**PulseFeed** 用 Go 和 React 实现短视频发布、浏览与互动。后端采用模块化单体，Gin API 处理请求，Worker 异步分发视频、持久化互动并生成标题向量。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
 
-**PulseFeed** 是一个用 Go 和 React 实现的短视频平台。Gin API 处理请求，Worker 负责异步分发和互动落库，MySQL、Redis 和 RabbitMQ 分别承担数据存储、读缓存和消息投递。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
+<a id="design"></a>
+
+## 一条视频如何进入关注流
+
+作者发布视频时，API 将作品和待投递事件写入同一个 MySQL 事务。提交后即可返回，粉丝数量决定 Worker 接下来要写多少份索引。
+
+![Relay 将事务事件发到 RabbitMQ，Worker 为不足一万粉丝的作者写粉丝收件箱，达到一万时改写作者发件箱，读关注流时合并](docs/screenshots/fanout.svg)
+
+| 环节 | 设计取舍 | 源码 |
+| --- | --- | --- |
+| 发布 | 进程在提交后退出，Relay 仍能找到待发事件。若消息已确认但状态更新失败，下轮可能重复投递。 | [事务写入](apps/api/internal/application/clip/service.go) · [Relay](apps/api/internal/application/outbox/relay.go) |
+| 分发 | 粉丝少于 **1 万**时，按批写入每位粉丝的 Redis Inbox。达到阈值后只写作者的 Redis Outbox，减少发布时的写入量。 | [分发 Worker](apps/api/internal/application/clip/fanout_worker.go) |
+| 读取 | 读者打开关注流时，合并收件箱和所关注大号的作品索引，按当前关注关系过滤。Redis 不可用时回源 MySQL。 | [关注流合并](apps/api/internal/application/feed/following.go) |
+
+> **两个 Outbox 各存什么？** MySQL 里存等待投递的事件，解决发布后的消息恢复问题。Redis 里存作者的作品索引，供粉丝读关注流时拉取。
+
+### 同一批视频，四种排序方式
+
+| 场景 | 数据路径 |
+| --- | --- |
+| [最新](apps/api/internal/application/feed/service.go) | 按发布时间和 ID 翻页，页缓存配合 singleflight 合并并发回源，空结果短期缓存。 |
+| [热门](apps/api/internal/application/feed/hot.go) | 合并最近 60 个 Redis 分钟桶的互动净变化。MySQL 兜底按累计互动和发布时间衰减计算，排名可能不同。 |
+| [关注](apps/api/internal/application/feed/following.go) | 合并关注作者的推送与拉取结果，批量补齐卡片和计数。 |
+| [推荐](apps/api/internal/application/feed/for_you.go) | 过滤近期曝光，用历史播放和完播构建兴趣向量。跳过整页缓存，卡片不足时最多再读一轮。 |
+
+标题经 [N-gram 特征哈希](apps/api/internal/domain/embedding/hash_ngram.go) 生成 256 维向量。相似度依赖文本片段重合，对同义表达的识别能力有限。分页快照固定时间基准，互动计数仍会变化。
+
+<a id="verify"></a>
+
+## 性能实测
+
+**最新流固定首页** · Windows 本机 Docker · 预热后重复请求 `GET /api/feed?scene=latest&limit=20`
+
+| 实际 QPS | 时长 | 成功/请求 | P95 | P99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 60 | 15 秒 | 900/900 | 7.84 ms | 11.02 ms |
+| 120 | 30 秒 | 3,600/3,600 | 11.48 ms | 23.52 ms |
+
+120 QPS 档的 3,600 次请求中，页缓存命中 3,591 次。表中是客户端延迟，仅反映本地热点页短测。运行镜像未标记提交版本，无法据此判断版本间的性能变化。
+
+[完整报告与 Prometheus 截图](docs/verification-2026-12-19.md)　·　[本地压测脚本](scripts/bench-feed.mjs)　·　[CI 记录](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml)
+
+<details>
+<summary>复现最新流短测（本地只读）</summary>
+
+启动本地 API，确保「最新」里至少有一条已发布作品。用 Node.js 20+ 从仓库根目录运行：
+
+```bash
+node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
+```
+
+如果宿主端口改成了 18090，就把参数换成 `--port=18090`。脚本只访问本机回环地址，报告实测 QPS、失败数、跳过数、P95/P99 和可读的指标增量。客户端跟不上目标速率时会列出跳过的请求，并停止升档。它不会清缓存、创建账号或修改作品。
+
+</details>
 
 <a id="tour"></a>
 
-![PulseFeed 发现页：最新、热门、关注、推荐](docs/screenshots/discover.png)
-
-| 要解决的问题 | PulseFeed 的做法 |
-| --- | --- |
-| 发布写库成功，进程却在发消息前退出 | 作品和 Outbox 事件同事务提交，Relay 之后补发；[查看可靠投递](apps/api/internal/application/outbox/relay.go)。 |
-| 一个大号发布，不能给大量粉丝逐个写缓存 | 普通作者走推，大号走拉；[查看关注流](apps/api/internal/application/feed/following.go)。 |
-| 同一页缓存失效，瞬间涌来一批请求 | 单个 API 实例内用 singleflight 合并同一页的回源；[查看共享加载](apps/api/internal/application/feed/service.go)。 |
-
-<details>
-<summary><strong>播放界面演示 · 查看作品详情、移动端与登录页</strong></summary>
+## 产品演示
 
 ![从发现页进入作品、切换视频并查看热榜](docs/screenshots/tour.gif)
+
+<details>
+<summary><strong>发现页、播放详情、移动端与登录页</strong></summary>
+
+![发现页](docs/screenshots/discover.png)
 
 点击标题打开详情。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
 
@@ -59,38 +100,6 @@
 </details>
 
 <sub>界面取自本地 React 应用。发现页和浏览演示使用本地作品与模拟登录状态。发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
-
-<a id="design"></a>
-
-## 从发布到关注流
-
-```mermaid
-flowchart TD
-    A["用户发布视频"] --> B["API：同事务保存作品和 Outbox 事件"]
-    B --> C["Relay：向 RabbitMQ 投递并等待确认"]
-    C --> D["分发 Worker"]
-    D -->|"普通作者：推"| E["写粉丝 Inbox"]
-    D -->|"大号：拉"| F["写作者 Outbox"]
-    E --> G["读关注流：按当前关注关系合并、排序和去重"]
-    F --> G
-    G --> H["批量补齐作品和互动信息；候选不足查 MySQL"]
-```
-
-**两种 Outbox 别混：** MySQL Outbox 存待投递事件；Redis 作者 Outbox 存大号的视频索引。推拉结合降低大号发布时的写入量，代价是读关注流时要合并和过滤。推荐流则是另一条链路：按热度、兴趣、新鲜度排序，为展示调整作者顺序，翻页游标仍沿用原排序边界。详见[架构与数据流](docs/architecture.md)。
-
-<details>
-<summary>四种 Feed 分别怎么读？</summary>
-
-| 场景 | 数据路径 |
-| --- | --- |
-| [最新](apps/api/internal/application/feed/service.go) | 按发布时间和 ID 翻页，页缓存配合 singleflight 合并并发回源，空结果短期缓存。 |
-| [热门](apps/api/internal/application/feed/hot.go) | 合并最近 60 个 Redis 分钟桶的互动净变化。MySQL 兜底按累计互动和发布时间衰减计算，排名可能不同。 |
-| [关注](apps/api/internal/application/feed/following.go) | 合并关注作者的推送与拉取结果，批量补齐卡片和计数。 |
-| [推荐](apps/api/internal/application/feed/for_you.go) | 过滤近期曝光，用历史播放和完播构建兴趣向量。跳过整页缓存，卡片不足时最多再读一轮。 |
-
-标题经 [N-gram 特征哈希](apps/api/internal/domain/embedding/hash_ngram.go) 生成 256 维向量。相似度依赖文本片段重合，对同义表达的识别能力有限。分页快照固定时间基准，互动计数仍会变化。
-
-</details>
 
 <a id="quickstart"></a>
 
@@ -131,7 +140,7 @@ Invoke-RestMethod http://localhost:18090/health
 | API 健康检查 | [localhost:8090/health](http://localhost:8090/health) |
 | RabbitMQ 管理台 | [localhost:15673](http://localhost:15673) |
 
-**启动后的演示路线：**
+**用两个账号体验关注流**
 
 1. 用一个本地测试账号上传并发布一段短视频，在「最新」确认能播放。
 2. 换第二个测试账号关注作者，再刷新「关注」。点赞或评论后可以切回作者看消息。
@@ -144,11 +153,8 @@ Invoke-RestMethod http://localhost:18090/health
 
 </details>
 
-<a id="verify"></a>
-
-## 测试与开发
-
-[验证报告与监控图](docs/verification-2026-12-19.md)记录了真实依赖集成测试和本机 HTTP 短测。最新流热点页在 **120 QPS、30 秒**内成功 3,600/3,600 次，客户端 P95 为 11.48 ms。它不是整站容量或线上指标。
+<details>
+<summary>后端测试与前端构建</summary>
 
 ```bash
 cd apps/api
@@ -168,17 +174,6 @@ npm run build
 ```
 
 CI 对后端执行 build/vet/test，对前端执行构建。前端 Feed 进度缓存另有 Node 内置测试。
-
-<details>
-<summary>复现最新流短测（本地只读）</summary>
-
-启动本地 API，确保「最新」里至少有一条已发布作品。用 Node.js 20+ 从仓库根目录运行：
-
-```bash
-node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
-```
-
-如果宿主端口改成了 18090，就把参数换成 `--port=18090`。脚本只访问本机回环地址，报告实测 QPS、失败数、跳过数、P95/P99 和可读的指标增量。客户端跟不上目标速率时会列出跳过的请求，并停止升档。它不会清缓存、创建账号或修改作品。
 
 </details>
 
