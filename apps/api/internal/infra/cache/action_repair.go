@@ -24,7 +24,7 @@ func pendingID(c dom.ActionChange) string {
 const undoAction = `
 if not redis.call("ZSCORE",KEYS[4],ARGV[4]) then return 0 end
 if redis.call("GET",KEYS[1]) ~= ARGV[1] then redis.call("ZREM",KEYS[4],ARGV[4]); return 0 end
-if ARGV[2] == "" then redis.call("DEL",KEYS[2]) else redis.call("SET",KEYS[2],ARGV[2]) end
+if ARGV[2] == "" then redis.call("DEL",KEYS[2]) else redis.call("SET",KEYS[2],ARGV[2],"KEEPTTL") end
 if ARGV[3] ~= "0" and redis.call("EXISTS",KEYS[3]) == 1 then redis.call("DECRBY",KEYS[3],ARGV[3]) end
 redis.call("ZREM",KEYS[4],ARGV[4])
 return 1

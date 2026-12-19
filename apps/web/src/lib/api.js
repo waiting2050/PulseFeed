@@ -515,45 +515,31 @@ async function performRefresh() {
 
 function ensureRefresh() {
   if (refreshing) return refreshing
-  refreshing = performRefresh()
-    .then((data) => {
-      applyPair(data)
-      return replayPending()
-    })
-    .catch((err) => {
-      const queued = pending
-      pending = []
-      if (err instanceof ApiError && err.code === 429) {
-        // 限流：保留本地令牌与用户态，只把错误交回给挂起项。
-        queued.forEach((item) => item.reject(err))
-        return
-      }
-      clearSession()
-      queued.forEach((item) => item.reject(err))
-      forceLogin()
-    })
-    .finally(() => {
-      refreshing = null
-    })
+  refreshing = refreshAndReplay()
   return refreshing
 }
 
-async function replayPending() {
-  const queued = pending
-  pending = []
-  for (const item of queued) {
-    try {
-      item.resolve(await send(item.path, item.opts, accessToken))
-    } catch (err) {
-      if (isAuthError(err)) {
-        // 重放仍 401：放弃整体会话，剩余请求一并失败。
-        clearSession()
-        queued.forEach((rest) => rest.reject(err))
-        forceLogin()
-        return
+async function refreshAndReplay() {
+  try {
+    applyPair(await performRefresh())
+    // New requests can arrive during each send. Drain the live queue and
+    // clear refreshing in the same turn as the final empty check.
+    while (pending.length) {
+      const item = pending.shift()
+      try {
+        item.resolve(await send(item.path, item.opts, accessToken))
+      } catch (err) {
+        item.reject(err)
+        if (isAuthError(err)) throw err
       }
-      item.reject(err) // 业务错误按原样返回
     }
+  } catch (err) {
+    const limited = err instanceof ApiError && err.code === 429
+    if (!limited) clearSession()
+    for (const item of pending.splice(0)) item.reject(err)
+    if (!limited) forceLogin()
+  } finally {
+    refreshing = null
   }
 }
 

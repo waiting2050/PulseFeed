@@ -103,8 +103,19 @@ var ErrFeedBoxUnavailable = errors.New("关注流缓存不可用")
 var ErrHotWindowUnavailable = errors.New("热度窗口缓存不可用")
 
 // FeedCache 是 Feed 三级缓存的 Redis 实现；client 为 nil 表示缓存禁用。
+const actionStateTTL = 7 * 24 * time.Hour
+
+type ActionReader interface {
+	LoadAction(context.Context, int64, int64, dominteraction.ActionType) (bool, int64, error)
+}
+
+func WithActionReader(r ActionReader) FeedCacheOption {
+	return func(c *FeedCache) { c.actionReader = r }
+}
+
 type FeedCache struct {
-	client *redis.Client
+	actionReader ActionReader
+	client       *redis.Client
 	// now 返回当前时间；为 nil 时使用 time.Now，测试可注入固定时钟验证分钟桶翻转。
 	now func() time.Time
 	// actionStats 提供 pf_clip_stats 基线，用于互动计数缓存的首次种子化与 TTL 重种子化。
@@ -438,6 +449,29 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 			if err != nil && !errors.Is(err, redis.Nil) {
 				return err
 			}
+			missing := raw == ""
+			var floor int64
+			var ttl time.Duration
+			if c.actionReader != nil {
+				ttl = actionStateTTL
+				versionExists, e := tx.Exists(ctx, versionKey).Result()
+				if e != nil {
+					return e
+				}
+				if missing || versionExists == 0 {
+					on, v, e := c.actionReader.LoadAction(ctx, userID, clipID, actionType)
+					if e != nil {
+						return e
+					}
+					floor = v
+					if raw == "" {
+						raw = "0"
+						if on {
+							raw = "1"
+						}
+					}
+				}
+			}
 			exists := raw != ""
 			current := raw == "1"
 			same := exists && current == active
@@ -462,11 +496,18 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 			var next *redis.Cmd
 			_, txErr := tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 				now := c.clock()
-				next = pipe.Eval(ctx, nextActionVersion, []string{versionKey, pendingKey(clipID), dirtyActions}, time.Now().UnixNano(), fmt.Sprintf("%d:%s:", userID, actionType), now.Unix(), now.Add(repairDelay).Unix(), int(actionCountTTL/time.Second), clipID)
+				next = pipe.Eval(ctx, nextActionVersion, []string{versionKey, pendingKey(clipID), dirtyActions}, max(time.Now().UnixNano(), floor+1), fmt.Sprintf("%d:%s:", userID, actionType), now.Unix(), now.Add(repairDelay).Unix(), int(actionCountTTL/time.Second), clipID)
+				if ttl > 0 {
+					pipe.Expire(ctx, versionKey, ttl)
+				}
+				if !same || missing {
+					pipe.Set(ctx, stateKey, target, ttl)
+				} else if ttl > 0 {
+					pipe.ExpireNX(ctx, stateKey, ttl)
+				}
 				if same {
 					return nil
 				}
-				pipe.Set(ctx, stateKey, target, 0)
 				countKey := actionCountKey(clipID, actionShard(userID), actionType)
 				if delta != 0 {
 					if delta > 0 {
