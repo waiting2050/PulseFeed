@@ -80,3 +80,28 @@ func TestRepairWaitsForDBCommit(t *testing.T) {
 		t.Fatal("repair still queued")
 	}
 }
+
+type restoredAction struct{}
+
+func (restoredAction) LoadAction(context.Context, int64, int64, dom.ActionType) (bool, int64, error) {
+	return true, 4000000000000000000, nil
+}
+func TestExpiredActionRestoresVersionAndState(t *testing.T) {
+	c, server := newActionTestCache(t, WithActionReader(restoredAction{}))
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		r, err := c.SetActionState(ctx, 7, 11, dom.ActionLike, true)
+		if err != nil || r.Changed || r.Version <= 4000000000000000000 || r.Undo.Delta != 0 {
+			t.Fatalf("restore: %+v %v", r, err)
+		}
+		again, err := c.SetActionState(ctx, 7, 11, dom.ActionLike, true)
+		if err != nil || again.Changed || again.Version <= r.Version {
+			t.Fatalf("repeat: %+v %v", again, err)
+		}
+		server.FastForward(actionStateTTL + time.Second)
+		k := actionStateKey(11, 7, dom.ActionLike)
+		if server.Exists(k) || server.Exists(k+":version") {
+			t.Fatal("state not expired")
+		}
+	}
+}

@@ -107,7 +107,8 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	feedRepo := infrafeed.New(gormDB)
 	redisClient := infracache.New(cfg.Redis)
 	// 互动计数缓存以 pf_clip_stats 为基线：首次访问/TTL 到期时种子化，保证接口计数与 DB 对齐。
-	feedCache := infracache.NewFeedCache(redisClient, infracache.WithActionStatsReader(feedRepo))
+	actionRepo := infraaction.New(gormDB)
+	feedCache := infracache.NewFeedCache(redisClient, infracache.WithActionStatsReader(feedRepo), infracache.WithActionReader(actionRepo))
 	if feedCache.Enabled() {
 		log.Printf("redis 缓存已启用 (addr=%s db=%d)", cfg.Redis.Addr, cfg.Redis.DB)
 	} else {
@@ -213,7 +214,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 互动链路：Redis 与 MQ 均可用时启用异步流水线（Redis 先写 → MQ → Worker 落库），
 	// 否则回退 S9 的同步落库路径；评论始终同步处理。
 	// 热度分钟桶属于非正确性写入：同步链路在事务提交后累加，异步链路由 Worker 在落库成功后累加。
-	actionRepo := infraaction.New(gormDB)
+
 	actionOpts := make([]appaction.Option, 0, 5)
 	actionOpts = append(actionOpts, appaction.WithHotScoreRecorder(feedCache))
 	// 提交后副作用失败（热度/通知/事件投递）只计数不回滚，指标供告警与补偿。

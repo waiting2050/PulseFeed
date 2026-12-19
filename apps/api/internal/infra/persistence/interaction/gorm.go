@@ -614,3 +614,13 @@ func isDuplicateKeyError(err error) bool {
 	var mysqlErr *mysql.MySQLError
 	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1062
 }
+
+// LoadAction restores both state and ordering after a cache miss.
+func (r *Repository) LoadAction(ctx context.Context, user, clip int64, kind dominteraction.ActionType) (bool, int64, error) {
+	var row ActionModel
+	err := r.db.WithContext(ctx).Select("status", "action_version").Where("user_id = ? AND clip_id = ? AND action_type = ?", user, clip, string(kind)).Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, 0, nil
+	}
+	return row.Status == dominteraction.StatusActive, row.Version, err
+}
