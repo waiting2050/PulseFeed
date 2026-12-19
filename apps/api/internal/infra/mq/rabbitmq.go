@@ -45,6 +45,7 @@ type Client struct {
 	// publishMu 保护 publishCh：amqp 通道不是并发安全的，发布必须串行化。
 	publishMu sync.Mutex
 	publishCh *amqp.Channel
+	returns   <-chan amqp.Return
 
 	// deadRoutes 记录业务队列到死信交换机/路由键的映射，供主动转录死信时使用。
 	deadRoutes map[string]deadRoute
@@ -143,6 +144,14 @@ func (c *Client) declareTopology() error {
 	}
 
 	// 发布通道在拓扑声明完成后保持打开，供后续 Publish* 串行复用。
+	return c.openPublisher()
+}
+
+// 初始化时或持有 publishMu 时调用。每个发布通道单独接收退回通知。
+func (c *Client) openPublisher() error {
+	if c.conn == nil || c.conn.IsClosed() {
+		return errors.New("RabbitMQ 连接已关闭")
+	}
 	publishCh, err := c.conn.Channel()
 	if err != nil {
 		return fmt.Errorf("创建 RabbitMQ 发布通道失败: %w", err)
@@ -153,6 +162,7 @@ func (c *Client) declareTopology() error {
 		_ = publishCh.Close()
 		return fmt.Errorf("开启 publisher confirm 失败: %w", err)
 	}
+	c.returns = publishCh.NotifyReturn(make(chan amqp.Return, 1))
 	c.publishCh = publishCh
 	return nil
 }
@@ -216,7 +226,7 @@ func (c *Client) PublishRaw(ctx context.Context, exchange, routing, messageID st
 }
 
 // publishBytes 在发布通道上投递消息并等待 broker 的 publisher confirm：
-// 只有收到 ack 才返回 nil；nack、等待超时或通道异常都会返回错误，由调用方决定重试或标记失败。
+// 收到 ack 且未被退回才返回 nil。无法路由、nack、超时或通道异常都由调用方处理。
 func (c *Client) publishBytes(ctx context.Context, exchange, routing, messageID string, body []byte) error {
 	return c.publishMessage(ctx, exchange, routing, messageID, nil, body)
 }
@@ -229,11 +239,27 @@ func (c *Client) publishMessage(ctx context.Context, exchange, routing, messageI
 
 	c.publishMu.Lock()
 	defer c.publishMu.Unlock()
-	if c.publishCh == nil || c.publishCh.IsClosed() {
-		return fmt.Errorf("RabbitMQ 发布通道已关闭")
+	if err := publishCtx.Err(); err != nil {
+		return err
 	}
+	if c.publishCh == nil || c.publishCh.IsClosed() {
+		if err := c.openPublisher(); err != nil {
+			return err
+		}
+	}
+	// 同一时刻只有一条未决发布。结果不明时弃用该通道，迟到的退回不能影响下一条。
+	confirmed := false
+	defer func() {
+		if !confirmed {
+			ch := c.publishCh
+			c.publishCh = nil
+			c.returns = nil
+			// Close 要等待 broker，应避免阻塞已超时的调用者。
+			go ch.Close()
+		}
+	}()
 
-	confirmation, err := c.publishCh.PublishWithDeferredConfirmWithContext(publishCtx, exchange, routing, false, false, amqp.Publishing{
+	confirmation, err := c.publishCh.PublishWithDeferredConfirmWithContext(publishCtx, exchange, routing, true, false, amqp.Publishing{
 		ContentType:  "application/json",
 		DeliveryMode: amqp.Persistent,
 		MessageId:    messageID,
@@ -252,6 +278,17 @@ func (c *Client) publishMessage(ctx context.Context, exchange, routing, messageI
 	acked, err := confirmation.WaitContext(publishCtx)
 	if err != nil {
 		return fmt.Errorf("等待 %s(%s) 发布确认超时: %w", exchange, routing, err)
+	}
+	confirmed = true
+	// RabbitMQ 对无法路由的 mandatory 消息先退回再确认。
+	// 同一通道按顺序分发，等待 confirm 完成后即可非阻塞地检查退回。
+	select {
+	case ret, open := <-c.returns:
+		if !open {
+			return errors.New("RabbitMQ 发布通道已关闭")
+		}
+		return fmt.Errorf("消息被退回 %s(%s): %d %s", exchange, routing, ret.ReplyCode, ret.ReplyText)
+	default:
 	}
 	if !acked {
 		return fmt.Errorf("broker 拒绝接收 %s(%s) 的消息（nack）", exchange, routing)

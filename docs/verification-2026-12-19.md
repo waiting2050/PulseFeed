@@ -1,5 +1,7 @@
 # PulseFeed 验证与压测记录 · 2026-12-19
 
+[后续验证 · 真实缓存回源、消息退回与积压恢复](backend-recovery.md)
+
 ## 最新流 HTTP 压测
 
 Windows 本机 Docker，客户端与服务同机。反复读取 `GET /api/feed?scene=latest&limit=20` 的同一页；先预热，再固定速率发请求。下表为客户端观测，延迟只统计成功响应。
