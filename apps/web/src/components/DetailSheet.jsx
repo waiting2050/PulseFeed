@@ -1,4 +1,5 @@
 // DetailSheet.jsx 渲染内容详情弹层/移动端 Sheet：封面与播放、操作栏、评论列表与提交。
+import { swipeStep } from '../lib/swipe.js'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import Icon from './Icon.jsx'
 import Avatar from './Avatar.jsx'
@@ -16,6 +17,29 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   const creatorName = (creator && creator.nickname) || `创作者 ${item.creator_id}`
   const canFollow = Boolean(creator && creatorId && creatorId !== viewerId && onFollow)
   const dialogRef = useRef(null)
+  const touchStart = useRef(null)
+
+  function beginSwipe(event) {
+    touchStart.current = null
+    if (event.touches.length !== 1 || window.innerWidth >= 1000 ||
+        event.target.closest('input,button:not(.pf-player-center),a,[role="slider"]')) return
+    const touch = event.touches[0]
+    const rect = event.currentTarget.getBoundingClientRect()
+    // Reserve the bottom strip for playback controls.
+    if (touch.clientY < rect.bottom - 64) {
+      touchStart.current = { x: touch.clientX, y: touch.clientY, at: event.timeStamp }
+    }
+  }
+
+  function endSwipe(event) {
+    const start = touchStart.current
+    touchStart.current = null
+    if (!start || event.touches.length || event.changedTouches.length !== 1) return
+    const touch = event.changedTouches[0]
+    const direction = swipeStep(touch.clientX - start.x, touch.clientY - start.y, event.timeStamp - start.at)
+    if (direction) step(direction)
+  }
+
   const wheelLock = useRef(0)
   const [mediaError, setMediaError] = useState('')
   const [draft, setDraft] = useState('')
@@ -173,12 +197,16 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
         </div>
 
         <div className="pf-sheet-body">
-          <div className="pf-sheet-media" onWheel={event => {
-            if (event.ctrlKey || event.deltaMode !== 0 || Math.abs(event.deltaY) < 45 ||
-                window.innerWidth < 1000 || draft || performance.now() < wheelLock.current) return
-            wheelLock.current = performance.now() + 750
-            step(Math.sign(event.deltaY))
-          }}>
+          <div className="pf-sheet-media"
+            onTouchStart={beginSwipe}
+            onTouchCancel={() => { touchStart.current = null }}
+            onTouchEnd={endSwipe}
+            onWheel={event => {
+              if (event.ctrlKey || event.deltaMode !== 0 || Math.abs(event.deltaY) < 45 ||
+                  window.innerWidth < 1000 || draft || performance.now() < wheelLock.current) return
+              wheelLock.current = performance.now() + 750
+              step(Math.sign(event.deltaY))
+            }}>
             <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
               {item.video_url ? (
                 <VideoPlayer

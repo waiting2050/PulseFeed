@@ -4,3 +4,4 @@ apps/api/uploads/
 # 本地端口覆盖文件不入库（从 apps/.env.example 复制）
 apps/.env
 .env
+/.pulsefeed-demo-*.json

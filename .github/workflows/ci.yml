@@ -88,5 +88,8 @@ jobs:
       - name: npm ci
         run: npm ci
 
+      - name: web unit tests
+        run: npm test
+
       - name: build
         run: npm run build

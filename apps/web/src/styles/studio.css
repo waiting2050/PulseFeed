@@ -215,3 +215,11 @@ span.pf-avatar { background: linear-gradient(135deg,#473758,#813d54); color: whi
   .pf-inbox .pf-page-title { font-size: 22px; }
   .pf-composer .pf-file img { width: 68px; }
 }
+
+@media (max-width: 999px) {
+  .pf-sheet-media { touch-action: pan-x pinch-zoom; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pf-feed-page .pf-empty, .pf-sheet-media .pf-cover { animation: pf-reveal 180ms ease-out; }
+  @keyframes pf-reveal { from { opacity: .45; transform: translateY(5px); } }
+}
