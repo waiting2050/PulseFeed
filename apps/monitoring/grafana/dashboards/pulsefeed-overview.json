@@ -104,6 +104,8 @@
             "lineWidth": 2,
             "showPoints": "never"
           },
+          "min": 0,
+          "max": 1,
           "unit": "percentunit"
         },
         "overrides": []
@@ -133,7 +135,7 @@
             "uid": "pulsefeed-prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(pulsefeed_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(pulsefeed_http_requests_total[5m])), 0.001)",
+          "expr": "((sum(rate(pulsefeed_http_requests_total{status=~\"5..\"}[5m]))) or (0 * sum(rate(pulsefeed_http_requests_total[5m])))) / (sum(rate(pulsefeed_http_requests_total[5m])) > 0)",
           "legendFormat": "5xx 占比",
           "range": true,
           "refId": "A"
@@ -320,12 +322,23 @@
           },
           "editorMode": "code",
           "expr": "histogram_quantile(0.95, sum(rate(pulsefeed_feed_request_duration_seconds_bucket[5m])) by (le, scene))",
-          "legendFormat": "{{scene}}",
+          "legendFormat": "{{scene}} P95",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulsefeed-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum(rate(pulsefeed_feed_request_duration_seconds_bucket[5m])) by (le, scene))",
+          "legendFormat": "{{scene}} P99",
+          "range": true,
+          "refId": "B"
         }
       ],
-      "title": "Feed 场景 P95 延迟",
+      "title": "Feed 场景延迟 · P95 / P99",
       "type": "timeseries"
     },
     {
@@ -400,6 +413,8 @@
             "lineWidth": 2,
             "showPoints": "never"
           },
+          "min": 0,
+          "max": 1,
           "unit": "percentunit"
         },
         "overrides": []
@@ -429,14 +444,15 @@
             "uid": "pulsefeed-prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(pulsefeed_feed_cache_events_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(pulsefeed_feed_cache_events_total{result=~\"hit|miss\"}[5m])), 0.001)",
+          "expr": "((sum(rate(pulsefeed_feed_cache_events_total{result=\"hit\"}[5m]))) or (0 * sum(rate(pulsefeed_feed_cache_events_total{result=~\"hit|miss\"}[5m])))) / (sum(rate(pulsefeed_feed_cache_events_total{result=~\"hit|miss\"}[5m])) > 0)",
           "legendFormat": "命中率",
           "range": true,
           "refId": "A"
         }
       ],
-      "title": "Feed 缓存命中率",
-      "type": "timeseries"
+      "title": "Feed 页缓存命中率",
+      "type": "timeseries",
+      "description": "按缓存事件计算 hit / (hit + miss)，排除 disabled。没有可缓存请求时不显示比例。"
     },
     {
       "datasource": {
@@ -630,6 +646,8 @@
             "lineWidth": 2,
             "showPoints": "never"
           },
+          "min": 0,
+          "max": 1,
           "unit": "percentunit"
         },
         "overrides": []
@@ -659,7 +677,7 @@
             "uid": "pulsefeed-prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (worker) (rate(pulsefeed_worker_events_total{result=\"error\"}[5m])) / clamp_min(sum by (worker) (rate(pulsefeed_worker_events_total[5m])), 0.001)",
+          "expr": "((sum by (worker) (rate(pulsefeed_worker_events_total{result=\"error\"}[5m]))) or (0 * sum by (worker) (rate(pulsefeed_worker_events_total[5m])))) / (sum by (worker) (rate(pulsefeed_worker_events_total[5m])) > 0)",
           "legendFormat": "{{worker}}",
           "range": true,
           "refId": "A"
@@ -907,8 +925,9 @@
           "refId": "B"
         }
       ],
-      "title": "播放计数链路：play_event 消费速率",
-      "type": "timeseries"
+      "title": "播放事件队列 · 消费速率",
+      "type": "timeseries",
+      "description": "播放统计由 API 在事务中更新，Worker 只排空队列。消费次数不代表有效播放量。"
     },
     {
       "datasource": {
@@ -963,13 +982,15 @@
           },
           "editorMode": "code",
           "expr": "sum(increase(pulsefeed_worker_events_total{worker=\"play_event\", result=\"ok\"}[$__range]))",
-          "legendFormat": "窗口内播放事件数",
+          "legendFormat": "消费成功",
           "range": false,
-          "refId": "A"
+          "refId": "A",
+          "instant": true
         }
       ],
-      "title": "窗口内播放事件总数（play_count 累加来源）",
-      "type": "stat"
+      "title": "所选时间内已消费的播放事件（估算）",
+      "type": "stat",
+      "description": "播放统计由 API 在事务中更新，Worker 只排空队列。消费次数不代表有效播放量。"
     }
   ],
   "refresh": "10s",
@@ -989,6 +1010,6 @@
   "timezone": "browser",
   "title": "PulseFeed Overview",
   "uid": "pulsefeed-overview",
-  "version": 1,
+  "version": 3,
   "weekStart": ""
 }

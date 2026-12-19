@@ -31,6 +31,13 @@ const SCENE_HINTS = {
   'for-you': '按兴趣推荐',
 }
 
+const EMPTY_SCENES = {
+  latest: ['还没有作品', '发布一条短视频，开启第一场放映。', '发布作品', 'upload'],
+  following: ['关注流暂时为空', '在最新作品中关注感兴趣的作者，他们的新作品会出现在这里。', '发现作者', 'user'],
+  hot: ['热榜还在等待互动', '先看看最近发布的作品吧。', '浏览最新', 'pulse'],
+  'for-you': ['暂时没有更多推荐', '去最新页看看，播放感兴趣的内容可以帮助改进推荐。', '浏览最新', 'spark'],
+}
+
 const SCENE_KEYS = SCENES.map((entry) => entry.key)
 const DEFAULT_SCENE = 'latest'
 // PAGE_SIZE 是首屏与续页统一的页大小。
@@ -344,6 +351,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     navigate(`/clip/${next.clip_id}?from=${encodeURIComponent(backPath)}`, { replace: true })
   }
   const showSkeleton = loadingFirst && items.length === 0
+  const [emptyTitle, emptyHint, emptyAction, emptyIcon] = EMPTY_SCENES[scene]
   const showEmpty = !loadingFirst && !firstError && items.length === 0
 
   return (
@@ -385,10 +393,11 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
       {showEmpty ? (
         <EmptyState
-          title="这个场景还没有内容"
-          description="换个场景看看，或者发布第一条内容。"
-          actionLabel="去发布"
-          onAction={onGoPublish}
+          title={emptyTitle}
+          description={emptyHint}
+          icon={emptyIcon}
+          actionLabel={emptyAction}
+          onAction={scene === 'latest' ? onGoPublish : () => handleScene('latest')}
         />
       ) : null}
 

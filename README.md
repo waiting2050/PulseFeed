@@ -1,16 +1,52 @@
 ![PulseFeed · Go 短视频分发与推荐系统，桌面与移动端预览](docs/screenshots/cover.webp)
 
 <p align="center">
+  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Go" src="https://img.shields.io/badge/Go-12212D?logo=go">
+  <img alt="React" src="https://img.shields.io/badge/React-12212D?logo=react">
+  <img alt="MySQL" src="https://img.shields.io/badge/MySQL-12212D?logo=mysql&amp;logoColor=73B6EA">
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-12212D?logo=redis">
+  <img alt="RabbitMQ" src="https://img.shields.io/badge/RabbitMQ-12212D?logo=rabbitmq">
+</p>
+
+<p align="center">
   <a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="#tour">产品演示</a>　·　<a href="#quickstart">本地启动</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>
 </p>
 
 **PulseFeed** 用 Go 和 React 实现短视频发布、浏览与互动。后端采用模块化单体，Gin API 处理请求，Worker 异步分发视频、持久化互动并生成标题向量。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
 
+<details>
+<summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
+
+```mermaid
+flowchart TD
+  web["React · Web"] --> api["Gin API"]
+  api -->|"作品、事件与查询"| db[("MySQL")]
+  api -->|"页缓存、计数与索引"| cache[("Redis")]
+  api -->|"互动消息"| mq["RabbitMQ"]
+  subgraph worker["Worker 进程"]
+    relay["Outbox Relay"]
+    consume["分发、互动、向量与播放事件消费者"]
+  end
+  db -->|"读取待发事件"| relay
+  relay -->|"投递并等待确认"| mq
+  mq --> consume
+  consume -->|"更新关注流"| cache
+  consume -->|"持久化"| db
+  prom["Prometheus"] -.->|"抓取指标"| api
+  prom -.->|"抓取指标"| worker
+  grafana["Grafana"] -->|"查询"| prom
+```
+
+[API 组装](apps/api/internal/interfaces/http/router/router.go) · [Worker 启动](apps/api/cmd/worker/main.go) · [监控配置](apps/monitoring/prometheus.yml) · [架构说明](docs/architecture.md)
+
+</details>
+
 <a id="design"></a>
 
 ## 一条视频如何进入关注流
 
-作者发布视频时，API 将作品和待投递事件写入同一个 MySQL 事务。提交后即可返回，粉丝数量决定 Worker 接下来要写多少份索引。
+启用消息队列后，作者发布视频时，API 将作品和待投递事件写入同一个 MySQL 事务。提交后即可返回，粉丝数量决定 Worker 接下来要写多少份索引。
 
 ![Relay 将事务事件发到 RabbitMQ，Worker 为不足一万粉丝的作者写粉丝收件箱，达到一万时改写作者发件箱，读关注流时合并](docs/screenshots/fanout.svg)
 
@@ -22,7 +58,7 @@
 
 > **两个 Outbox 各存什么？** MySQL 里存等待投递的事件，解决发布后的消息恢复问题。Redis 里存作者的作品索引，供粉丝读关注流时拉取。
 
-### 同一批视频，四种排序方式
+### 四种 Feed 的读取路径
 
 | 场景 | 数据路径 |
 | --- | --- |
@@ -49,6 +85,34 @@
 [完整报告与 Prometheus 截图](docs/verification-2026-12-19.md)　·　[本地压测脚本](scripts/bench-feed.mjs)　·　[CI 记录](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml)
 
 <details>
+<summary><strong>同一页同时收到 64 个请求，会触发多少次加载？</strong></summary>
+
+| 同一批请求数 | 关闭缓存 | 冷缓存 + singleflight | 热缓存 |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 1 | 0 |
+| 16 | 16 | 1 | 0 |
+| 64 | 64 | 1 | 0 |
+
+表格统计每批平均调用 `Strategy.Load` 的次数。每档运行 20 批，同一进程、同一页，使用内存缓存替身，每次模拟读取等待 5 ms。冷缓存每批重置，热缓存预先填充。结果体现了合并回源的效果，不能换算为真实 SQL 次数或线上提速倍数。
+
+在 `apps/api` 目录运行 [Go 基准](apps/api/internal/application/feed/burst_test.go)。
+
+```bash
+go test ./internal/application/feed -run '^$' -bench '^BenchmarkLatestBurst$' -benchtime=20x
+```
+
+</details>
+
+<details>
+<summary><strong>Grafana 实拍 · Feed 延迟、缓存命中率与服务健康</strong></summary>
+
+![Grafana 本地实测面板](docs/screenshots/grafana.png)
+
+截图来自另一次本地最新流并发测试（每页 10 条）。面板采用 5 分钟滑动窗口，服务端 P95、P99 由直方图估算。上方固定速率测试每页 20 条，记录客户端耗时，两组数据不能直接对比。
+
+</details>
+
+<details>
 <summary>复现最新流短测（本地只读）</summary>
 
 启动本地 API，确保「最新」里至少有一条已发布作品。用 Node.js 20+ 从仓库根目录运行：
@@ -72,7 +136,7 @@ node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
 
 ![发现页](docs/screenshots/discover.png)
 
-点击标题打开详情。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+点击标题打开详情。手机上在视频上半区快速上滑看下一条、下滑返回上一条。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
 
 ![作品详情与评论](docs/screenshots/viewer.png)
 
@@ -140,11 +204,23 @@ Invoke-RestMethod http://localhost:18090/health
 | API 健康检查 | [localhost:8090/health](http://localhost:8090/health) |
 | RabbitMQ 管理台 | [localhost:15673](http://localhost:15673) |
 
-**用两个账号体验关注流**
+### 一键导入演示内容
 
-1. 用一个本地测试账号上传并发布一段短视频，在「最新」确认能播放。
-2. 换第二个测试账号关注作者，再刷新「关注」。点赞或评论后可以切回作者看消息。
-3. 想直接看效果、不想先上传，回到[界面演示](#tour)看已有录屏。
+在本地开发环境启动 API 和 Worker 后，用 Node.js 20+ 从**仓库根目录**运行以下命令。它会通过 HTTP 写入 2 位作者、1 位观众、3 条原创短片、2 条关注、3 个赞和 1 条评论。
+
+```bash
+node scripts/seed-demo.mjs
+```
+
+| 晨光穿过山谷 | 月光下的星湖 | 暮色与远山 |
+| --- | --- | --- |
+| ![清晨](scripts/demo/dawn.jpg) | ![星夜](scripts/demo/moon.jpg) | ![夕阳](scripts/demo/dusk.jpg) |
+
+使用终端输出的观众账号登录，打开「关注」，点开视频后上下滑动。切换到星夜作品的作者账号，可以查看互动消息。异步分发可能需要几秒，列表未更新时点「刷新」。
+
+- 如果 API 在 18090 端口，运行 `node scripts/seed-demo.mjs 18090`。
+- 随机密码和执行进度保存在仓库根目录的 `.pulsefeed-demo-<端口>.json`，已被 Git 忽略。请保密。保留文件并串行重跑可跳过已完成步骤。若重建了数据库，请先移走对应的进度文件。
+- 想逐个请求查看响应，可在 VS Code REST Client 打开 [feed.http](docs/feed.http)，修改端口后按顺序运行。只读示例覆盖最新流、游标翻页、详情、评论和热榜。
 
 <details>
 <summary>启动可选监控</summary>
@@ -173,7 +249,7 @@ npm run test
 npm run build
 ```
 
-CI 对后端执行 build/vet/test，对前端执行构建。前端 Feed 进度缓存另有 Node 内置测试。
+CI 对后端执行 build/vet/test，前端先用 Node 测试 Feed 进度缓存与滑动手势，再构建生产包。
 
 </details>
 
