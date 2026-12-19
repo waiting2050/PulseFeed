@@ -10,7 +10,7 @@ import PublishPage from './pages/PublishPage.jsx'
 import MessagesPage from './pages/MessagesPage.jsx'
 import PlaybackPage from './pages/PlaybackPage.jsx'
 import ProfilePage from './pages/ProfilePage.jsx'
-import { feedCacheOwner } from './lib/feedProgress.js'
+import { clearFeedProgress, feedCacheOwner } from './lib/feedProgress.js'
 import {
   api,
   clearSession,
@@ -29,6 +29,7 @@ function readNext(search) {
 }
 
 function tabForPath(pathname) {
+  if (pathname === '/me' || pathname.startsWith('/users/')) return 'profile'
   if (pathname.startsWith('/publish')) return 'publish'
   if (pathname.startsWith('/messages')) return 'messages'
   if (pathname.startsWith('/playback')) return 'playback'
@@ -207,7 +208,10 @@ export default function App() {
               />
             }
           />
-          <Route path="/publish" element={<PublishPage onPublished={() => navigate('/feed')} />} />
+          <Route path="/publish" element={<PublishPage
+            onCreated={() => clearFeedProgress(feedOwner, 'latest')}
+            onPublished={() => navigate('/me')}
+          />} />
           <Route path="/messages" element={<MessagesPage unread={unread} onUnreadChange={handleUnreadChange} />} />
           <Route path="/playback" element={<PlaybackPage />} />
           <Route path="/me" element={<ProfilePage me={me} onMeChange={setMe} />} />

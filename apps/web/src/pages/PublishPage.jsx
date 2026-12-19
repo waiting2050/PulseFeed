@@ -32,12 +32,29 @@ function oversizeMessage(picked, maxBytes, label) {
   return `${label}文件超过大小上限（${limitMB}MB），当前 ${formatFileSize(picked.size)}`
 }
 
-export default function PublishPage({ onPublished }) {
+function usePreview(file) {
+  const [src, setSrc] = useState('')
+  useEffect(() => {
+    if (!file) {
+      setSrc('')
+      return
+    }
+    const url = URL.createObjectURL(file)
+    setSrc(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return src
+}
+
+export default function PublishPage({ onCreated, onPublished }) {
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [file, setFile] = useState(null)
   const [cover, setCover] = useState(null)
-  const [coverPreview, setCoverPreview] = useState('')
+  const coverPreview = usePreview(cover)
+  const videoPreview = usePreview(file)
+  const [dragging, setDragging] = useState(false)
+  const [previewFailed, setPreviewFailed] = useState(false)
   const [stage, setStage] = useState('')
   const [uploadProgress, setUploadProgress] = useState(null)
   const [error, setError] = useState('')
@@ -45,41 +62,36 @@ export default function PublishPage({ onPublished }) {
   // 发布幂等键按「一次提交」粒度保留：提交失败后手动重试沿用同一个 key，成功后清空。
   const publishKeyRef = useRef('')
 
+  // 修改任一素材或文案即视为新提交；原样重试继续使用旧键。
   useEffect(() => {
-    if (!cover) {
-      setCoverPreview('')
-      return undefined
-    }
-    const url = URL.createObjectURL(cover)
-    setCoverPreview(url)
-    return () => URL.revokeObjectURL(url)
-  }, [cover])
+    publishKeyRef.current = ''
+  }, [file, cover, title, description])
 
   const submitting = Boolean(stage)
   const titleLength = [...title.trim()].length
   const descriptionLength = [...description.trim()].length
 
-  // 选文件后立即做大小校验：超限直接清空选择并提示，不进入上传流程。
-  function handleVideoChange(event) {
-    const picked = event.target.files?.[0] || null
+  // 拒绝不合法的替换，保留当前已选素材。
+  function pickVideo(picked) {
+    if (!picked || submitting) return
     const message = oversizeMessage(picked, VIDEO_MAX_BYTES, '视频')
-    if (message) {
-      setFile(null)
-      setError(message)
-      event.target.value = ''
+    if (message || !/\.(mp4|mov|webm)$/i.test(picked.name)) {
+      setError(message || '请选择 MP4、MOV 或 WebM 视频')
       return
     }
     setError('')
+    setNotice('')
+    setPreviewFailed(false)
     setFile(picked)
   }
 
   function handleCoverChange(event) {
-    const picked = event.target.files?.[0] || null
+    const picked = event.target.files?.[0]
+    event.target.value = ''
+    if (!picked) return
     const message = oversizeMessage(picked, IMAGE_MAX_BYTES, '封面')
-    if (message) {
-      setCover(null)
-      setError(message)
-      event.target.value = ''
+    if (message || !/\.(jpe?g|png|webp)$/i.test(picked.name)) {
+      setError(message || '请选择 JPG、PNG 或 WebP 图片')
       return
     }
     setError('')
@@ -139,7 +151,8 @@ export default function PublishPage({ onPublished }) {
       setDescription('')
       setFile(null)
       setCover(null)
-      setNotice('发布成功，内容已进入最新流。')
+      onCreated?.()
+      setNotice('作品发布成功')
     } catch (err) {
       setError(err.message)
     } finally {
@@ -149,123 +162,125 @@ export default function PublishPage({ onPublished }) {
   }
 
   return (
-    <section className="pf-form-page" aria-labelledby="pf-publish-title">
-      <h1 id="pf-publish-title" className="pf-page-title">
-        发布内容
-      </h1>
-      <p className="pf-page-hint">上传素材并补充标题与简介（可选）；封面可留空，系统会以暗色首字占位。</p>
-
-      <form className="pf-form-card" onSubmit={handleSubmit} noValidate>
-        <div className="pf-field">
-          <label htmlFor="pf-publish-title-input">标题</label>
-          <input
-            id="pf-publish-title-input"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="一句话说清这条内容"
-            maxLength={TITLE_HTML_MAX}
-            aria-describedby="pf-publish-title-hint"
-            disabled={submitting}
-            required
-          />
-          <span
-            id="pf-publish-title-hint"
-            className="pf-field-hint"
-            role="status"
-            aria-live="polite"
-          >
-            {titleLength}/{TITLE_MAX_CHARS} 个字符{titleLength > TITLE_MAX_CHARS ? '，已超出上限' : ''}
-          </span>
-        </div>
-
-        <div className="pf-field">
-          <label htmlFor="pf-publish-description">简介（可选）</label>
-          <textarea
-            id="pf-publish-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            placeholder="补充内容背景、看点或拍摄信息"
-            rows={4}
-            aria-describedby="pf-publish-description-hint"
-            disabled={submitting}
-          />
-          <span
-            id="pf-publish-description-hint"
-            className="pf-field-hint"
-            role="status"
-            aria-live="polite"
-          >
-            {descriptionLength}/{DESCRIPTION_MAX_CHARS} 个字符
-            {descriptionLength > DESCRIPTION_MAX_CHARS ? '，已超出上限' : ''}
-          </span>
-        </div>
-
-        <div className="pf-field">
-          <label htmlFor="pf-publish-file">素材文件</label>
-          <label className={`pf-file ${file ? 'has-file' : ''}`} htmlFor="pf-publish-file">
-            <input
-              id="pf-publish-file"
-              type="file"
-              accept=".mp4,.mov,.webm"
-              onChange={handleVideoChange}
-              disabled={submitting}
-            />
-            <span className="pf-file-icon" aria-hidden="true">
-              <Icon name="upload" size={20} />
-            </span>
+    <section className="pf-form-page pf-publish" aria-labelledby="pf-publish-title">
+      <h1 id="pf-publish-title" className="pf-page-title">发布作品</h1>
+      <form className="pf-composer" onSubmit={handleSubmit} noValidate>
+        <div className="pf-form-card pf-material">
+          <h2>视频素材</h2>
+          {videoPreview && !previewFailed && (
+            <video className="pf-preview" src={videoPreview} controls playsInline
+              preload="auto" onError={() => setPreviewFailed(true)} />
+          )}
+          {previewFailed && file && <p role="status">当前浏览器无法预览这个视频，请检查文件格式。</p>}
+          <label className="pf-file pf-drop" data-drag={dragging} data-picked={!!file}
+            onDragOver={event => { event.preventDefault(); if (!submitting) setDragging(true) }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={event => {
+              event.preventDefault()
+              setDragging(false)
+              pickVideo(event.dataTransfer.files[0])
+            }}>
+            <input id="pf-publish-file" type="file" aria-label="选择视频" accept=".mp4,.mov,.webm"
+              onChange={event => { pickVideo(event.target.files?.[0]); event.target.value = '' }}
+              disabled={submitting} />
+            <span className="pf-file-icon"><Icon name="upload" size={24} /></span>
             <span className="pf-file-text">
-              {file ? file.name : '选择素材文件'}
-              <span className="pf-file-meta">{file ? formatFileSize(file.size) : 'mp4 / mov / webm · 最大 512MB'}</span>
+              <strong>{file ? file.name : '拖入视频或点击选择'}</strong>
+              <span className="pf-file-meta">{file ? formatFileSize(file.size) + ' · 点击更换' : 'MP4 / MOV / WebM · 最大 512 MB'}</span>
             </span>
           </label>
+          {file && <div className="pf-preview-info">
+            <span>预览</span>
+            <strong>{title.trim() || '未填写标题'}</strong>
+            {description.trim() && <p>{description.trim()}</p>}
+          </div>}
         </div>
-
-        <div className="pf-field">
-          <label htmlFor="pf-publish-cover">封面（可选）</label>
-          <label className={`pf-file ${cover ? 'has-file' : ''}`} htmlFor="pf-publish-cover">
+        <div className="pf-form-card pf-copy">
+          <h2>作品信息</h2>
+          <div className="pf-field">
+            <label htmlFor="pf-publish-title-input">标题</label>
             <input
-              id="pf-publish-cover"
-              type="file"
-              accept=".jpg,.jpeg,.png,.webp"
-              onChange={handleCoverChange}
+              id="pf-publish-title-input"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="一句话说清这条内容"
+              maxLength={TITLE_HTML_MAX}
+              aria-describedby="pf-publish-title-hint"
+              disabled={submitting}
+              required
+            />
+            <span
+              id="pf-publish-title-hint"
+              className="pf-field-hint"
+              role="status"
+              aria-live="polite"
+            >
+              {titleLength}/{TITLE_MAX_CHARS} 个字符{titleLength > TITLE_MAX_CHARS ? '，已超出上限' : ''}
+            </span>
+          </div>
+
+          <div className="pf-field">
+            <label htmlFor="pf-publish-description">简介（可选）</label>
+            <textarea
+              id="pf-publish-description"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="补充内容背景、看点或拍摄信息"
+              rows={4}
+              aria-describedby="pf-publish-description-hint"
               disabled={submitting}
             />
-            <span className="pf-file-text">
-              {cover ? cover.name : '选择封面图片'}
-              <span className="pf-file-meta">{cover ? formatFileSize(cover.size) : 'jpg / png / webp · 最大 20MB'}</span>
+            <span
+              id="pf-publish-description-hint"
+              className="pf-field-hint"
+              role="status"
+              aria-live="polite"
+            >
+              {descriptionLength}/{DESCRIPTION_MAX_CHARS} 个字符
+              {descriptionLength > DESCRIPTION_MAX_CHARS ? '，已超出上限' : ''}
             </span>
-          </label>
-          {coverPreview ? (
-            <div className="pf-cover-preview">
-              <img src={coverPreview} alt="封面预览" />
-            </div>
+          </div>
+
+          <div className="pf-field pf-cover-picker">
+            <label htmlFor="pf-publish-cover">作品封面（可选）</label>
+            <label className="pf-file" htmlFor="pf-publish-cover">
+              <input id="pf-publish-cover" type="file" accept=".jpg,.jpeg,.png,.webp"
+                onChange={handleCoverChange} disabled={submitting} />
+              {coverPreview ? <img src={coverPreview} alt="封面预览" /> : <Icon name="plus" size={20} />}
+              <span className="pf-file-text">{cover ? cover.name : '选择封面图片'}
+                <span className="pf-file-meta">JPG / PNG / WebP · 最大 20 MB</span>
+              </span>
+            </label>
+            {cover ? <button className="pf-ghost-btn" type="button" disabled={submitting}
+              onClick={() => setCover(null)}>移除封面</button> :
+              <span className="pf-field-hint">留空时将尝试使用视频首帧。</span>}
+          </div>
+
+          {error ? <Toast message={error} tone="error" onDismiss={() => setError('')} /> : null}
+
+          {notice ? (
+            <Toast
+              message={notice}
+              tone="success"
+              onDismiss={() => setNotice('')}
+              action={{ label: '查看我的作品', onClick: onPublished }}
+            />
           ) : null}
-        </div>
 
-        {error ? <Toast message={error} tone="error" onDismiss={() => setError('')} /> : null}
+          {stage ? (
+            <p className="pf-note" role="status" aria-live="polite">
+              {stage === 'uploading' && uploadProgress
+                ? `正在上传素材… ${uploadProgress.percent}%（${uploadProgress.partsDone}/${uploadProgress.totalParts} 分片）`
+                : STAGE_LABELS[stage]}
+            </p>
+          ) : null}
 
-        {notice ? (
-          <Toast
-            message={notice}
-            tone="success"
-            onDismiss={() => setNotice('')}
-            action={{ label: '去首页查看', onClick: onPublished }}
-          />
-        ) : null}
-
-        {stage ? (
-          <p className="pf-note" role="status" aria-live="polite">
-            {stage === 'uploading' && uploadProgress
-              ? `正在上传素材… ${uploadProgress.percent}%（${uploadProgress.partsDone}/${uploadProgress.totalParts} 分片）`
-              : STAGE_LABELS[stage]}
-          </p>
-        ) : null}
-
-        <div className="pf-form-actions">
-          <button type="submit" className="pf-primary-btn" disabled={submitting}>
-            {submitting ? <Spinner label={STAGE_LABELS[stage]} /> : null}
-            {submitting ? '处理中…' : '上传并发布'}
-          </button>
+          <div className="pf-form-actions">
+            <button type="submit" className="pf-primary-btn" disabled={submitting}>
+              {submitting ? <Spinner label={STAGE_LABELS[stage]} /> : null}
+              {submitting ? '处理中…' : '上传并发布'}
+            </button>
+          </div>
         </div>
       </form>
     </section>

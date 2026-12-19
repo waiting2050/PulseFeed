@@ -9,13 +9,14 @@ import useApi from '../hooks/useApi.js'
 import { api, newClientId } from '../lib/api.js'
 import { formatCount, formatTime } from '../lib/format.js'
 
-export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow }) {
+export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow,
+  index = -1, total = 0, onStep }) {
   const creator = item.creator || null
   const creatorId = (creator && creator.user_id) || item.creator_id
   const creatorName = (creator && creator.nickname) || `创作者 ${item.creator_id}`
   const canFollow = Boolean(creator && creatorId && creatorId !== viewerId && onFollow)
   const dialogRef = useRef(null)
-  const closeRef = useRef(null)
+  const wheelLock = useRef(0)
   const [mediaError, setMediaError] = useState('')
   const [draft, setDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -29,6 +30,24 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   const commentKeyRef = useRef({ key: '', content: '' })
 
   const comments = useApi(() => api.comments(item.clip_id, { limit: 20 }), [item.clip_id])
+
+  function step(direction) {
+    if (!onStep || index < 0 || submitting || index + direction < 0 || index + direction >= total) return
+    if (!draft.trim() || window.confirm('切换作品会丢弃未发送的评论，继续吗？')) onStep(direction)
+  }
+
+  function handleShortcut(event) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.target.closest('textarea,input,select,[contenteditable]')) return
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      if (!onStep || index < 0 || event.target.closest('.pf-comment-scroll')) return
+      event.preventDefault()
+      if (!event.repeat) step(event.key === 'ArrowUp' ? -1 : 1)
+    } else if (event.code === 'Space' && event.target === dialogRef.current) {
+      event.preventDefault()
+      if (!event.repeat) dialogRef.current.querySelector('video')?.click()
+    }
+  }
 
   useEffect(() => {
     setMediaError('')
@@ -46,7 +65,8 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     const opener = document.activeElement
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    closeRef.current?.focus()
+    wheelLock.current = performance.now() + 650
+    dialogRef.current?.focus()
 
     function handleKey(event) {
       if (event.key === 'Escape') {
@@ -56,12 +76,12 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       }
       if (event.key !== 'Tab' || !dialogRef.current) return
       const focusable = dialogRef.current.querySelectorAll(
-        'button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])',
+        'button:enabled, input:enabled, textarea:enabled, select:enabled, a[href], [tabindex]:not([tabindex="-1"])',
       )
       if (focusable.length === 0) return
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
+      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
         event.preventDefault()
         last.focus()
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -124,20 +144,41 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     <div className="pf-sheet-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div
         ref={dialogRef}
+          tabIndex={-1}
+          onKeyDown={handleShortcut}
         className="pf-sheet"
         role="dialog"
         aria-modal="true"
         aria-labelledby="pf-sheet-title"
       >
         <div className="pf-sheet-head">
-          <span className="pf-sheet-eyebrow">内容详情</span>
-          <button ref={closeRef} type="button" className="pf-icon-btn" onClick={onClose} aria-label="关闭详情">
+          <span className="pf-sheet-eyebrow">作品详情</span>
+          {index >= 0 && total > 1 && (
+            <div className="pf-step">
+              <span>{index + 1} / {total}</span>
+              {[-1, 1].map(direction => (
+                <button key={direction} type="button" className="pf-icon-btn"
+                  disabled={submitting || index + direction < 0 || index + direction >= total}
+                  aria-label={direction < 0 ? '上一条' : '下一条'}
+                  title={direction < 0 ? '上一条 ↑' : '下一条 ↓'}
+                  onClick={() => step(direction)}>
+                  <Icon name={direction < 0 ? 'up' : 'down'} size={18} />
+                </button>
+              ))}
+            </div>
+          )}
+          <button type="button" className="pf-icon-btn" onClick={onClose} aria-label="关闭详情">
             <Icon name="close" size={20} />
           </button>
         </div>
 
         <div className="pf-sheet-body">
-          <div className="pf-sheet-media">
+          <div className="pf-sheet-media" onWheel={event => {
+            if (event.ctrlKey || event.deltaMode !== 0 || Math.abs(event.deltaY) < 45 ||
+                window.innerWidth < 1000 || draft || performance.now() < wheelLock.current) return
+            wheelLock.current = performance.now() + 750
+            step(Math.sign(event.deltaY))
+          }}>
             <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
               {item.video_url ? (
                 <VideoPlayer

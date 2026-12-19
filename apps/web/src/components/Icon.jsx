@@ -2,6 +2,10 @@
 import React from 'react'
 
 const GLYPHS = {
+  home: { paths: ['M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'] },
+  plus: { paths: ['M12 5v14M5 12h14'] },
+  up: { paths: ['M5 15l7-7 7 7'] },
+  down: { paths: ['M5 9l7 7 7-7'] },
   pulse: { paths: ['M2 12h4l3-8 4 16 3-8h6'], solidOnly: false },
   search: { paths: ['M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0', 'M21 21l-4.3-4.3'] },
   bell: { paths: ['M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9', 'M13.7 21a2 2 0 0 1-3.4 0'] },

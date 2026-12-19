@@ -4,6 +4,7 @@
 // 从详情返回时优先恢复，不再重复请求第一页；游标被服务端判无效时清掉坏数据回到首屏。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useMatch, useNavigate } from 'react-router-dom'
+import Icon from '../components/Icon.jsx'
 import SceneTabs from '../components/SceneTabs.jsx'
 import ClipCard from '../components/ClipCard.jsx'
 import SkeletonCard from '../components/SkeletonCard.jsx'
@@ -334,9 +335,14 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     [patchItem],
   )
 
-  const activeItem = clipId
-    ? items.find((item) => String(item.clip_id) === clipId) || deepItem
-    : null
+  const activeIndex = clipId ? items.findIndex((item) => String(item.clip_id) === clipId) : -1
+  const activeItem = clipId ? items[activeIndex] || deepItem : null
+
+  function stepDetail(direction) {
+    const next = items[activeIndex + direction]
+    if (activeIndex < 0 || !next) return
+    navigate(`/clip/${next.clip_id}?from=${encodeURIComponent(backPath)}`, { replace: true })
+  }
   const showSkeleton = loadingFirst && items.length === 0
   const showEmpty = !loadingFirst && !firstError && items.length === 0
 
@@ -344,13 +350,11 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     <div className="pf-feed-page">
       <header className="pf-feed-heading">
         <div>
-          <p className="pf-feed-eyebrow">PULSEFEED / DISCOVER</p>
-          <h1>发现内容</h1>
-          <p className="pf-feed-description">探索新鲜内容，关注感兴趣的创作者。</p>
+          <h1>发现</h1>
         </div>
         <button type="button" className="pf-feed-refresh" disabled={loadingFirst || loadingMore || Boolean(clipId)}
           onClick={() => { clearFeedProgress(feedOwner, scene); loadFirstPage(scene) }}>
-          {loadingFirst ? '刷新中…' : '刷新内容'}
+          <Icon name="refresh" size={17} />{loadingFirst ? '刷新中…' : '刷新'}
         </button>
       </header>
       <SceneTabs scenes={SCENES} scene={scene} onChange={handleScene} hint={SCENE_HINTS[scene]} />
@@ -390,9 +394,10 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
       {items.length > 0 ? (
         <section className="pf-grid" aria-label="内容列表">
-          {items.map((item) => (
+          {items.map((item, index) => (
             <ClipCard
               key={item.clip_id}
+              rank={scene === 'hot' ? index + 1 : undefined}
               item={item}
               scene={scene}
               busy={false}
@@ -428,6 +433,9 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         <DetailSheet
           key={activeItem.clip_id}
           item={activeItem}
+          index={activeIndex}
+          total={items.length}
+          onStep={stepDetail}
           onClose={closeDetail}
           onLike={toggleLike}
           onSave={toggleSave}

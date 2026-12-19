@@ -1,88 +1,160 @@
-# PulseFeed
+<p align="center">
+  <img src="docs/screenshots/pulsefeed.svg" alt="PulseFeed · Go 短视频内容分发与推荐系统" width="100%">
+</p>
 
-**面向短内容的 Go Feed 系统**，涵盖内容发布、四场景浏览、关注分发、互动、推荐与播放。参考 [GCFeed](https://github.com/LeoninCS/GCFeed) 进行学习型复现与工程实践。
+<p align="center">
+  <strong>一个视频发布后，如何送到关注者手里，又如何被更多人发现？</strong>
+</p>
 
-[![Go](https://img.shields.io/badge/Go-1.22-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![React](https://img.shields.io/badge/React-18-61DAFB?logo=react)](https://react.dev/)
-[![MySQL](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql)](https://www.mysql.com/)
-[![Redis](https://img.shields.io/badge/Redis-7.4-DC382D?logo=redis)](https://redis.io/)
-[![RabbitMQ](https://img.shields.io/badge/RabbitMQ-3.13-FF6600?logo=rabbitmq)](https://www.rabbitmq.com/)
-[![CI](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg)](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml)
+<p align="center">
+  <a href="#quickstart">本地启动</a> ·
+  <a href="#tour">界面预览</a> ·
+  <a href="#design">核心设计</a> ·
+  <a href="#verify">测试与验证</a> ·
+  <a href="docs/architecture.md">架构文档</a>
+</p>
 
-![Feed 运行截图](docs/screenshots/feed.png)
+<p align="center">
+  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Go" src="https://img.shields.io/badge/Go-1.22-087F96?logo=go&amp;logoColor=white">
+  <img alt="React" src="https://img.shields.io/badge/React-18-242833?logo=react">
+  <img alt="MySQL" src="https://img.shields.io/badge/MySQL-8.4-326584?logo=mysql&amp;logoColor=white">
+  <img alt="Redis" src="https://img.shields.io/badge/Redis-7.4-B4323A?logo=redis&amp;logoColor=white">
+  <img alt="RabbitMQ" src="https://img.shields.io/badge/RabbitMQ-3.13-C2500D?logo=rabbitmq&amp;logoColor=white">
+</p>
 
-*截图来自此前实际运行版本，界面以当前代码为准。*
+PulseFeed 是用 Go 和 React 实现的短视频平台，参考 [GCFeed](https://github.com/LeoninCS/GCFeed) 进行学习型复现与工程实践。后端采用模块化单体，API 处理请求，Worker 异步分发作品、持久化互动并生成标题向量。
 
-## 核心设计
+<a id="tour"></a>
 
-| 问题 | 实现 |
-|---|---|
-| Feed 深分页与重复查询 | 复合游标、批量组装、分层缓存、singleflight |
-| 关注流写放大 | 普通作者推粉丝 Inbox，大 V 写作者 Outbox，读取合并 |
-| 热点互动 | Redis 计数分片、异步消费、按作品批量落库与同步回退 |
-| 可靠消息 | 发布与播放事件支持事务 Outbox、confirm、重试和死信；消费者业务幂等 |
-| 推荐与热榜 | 256 维 hash n-gram 向量、兴趣排序、分钟桶热度 |
-| 媒体体验 | 大文件分片续传、媒体校验、播放预取与 QoS 上报 |
+![发现页，包含最新、热门、关注和推荐四种内容流](docs/screenshots/discover.png)
 
-## 系统架构
+<details>
+<summary><strong>播放界面演示 · 查看作品详情、移动端与登录页</strong></summary>
+
+![从发现页进入作品、切换视频并查看热榜](docs/screenshots/tour.gif)
+
+点击标题打开详情。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+
+![作品详情与评论](docs/screenshots/viewer.png)
+
+<p align="center">
+  <img src="docs/screenshots/access.png" width="74%" alt="桌面端登录页">
+  <img src="docs/screenshots/mobile.png" width="22%" alt="移动端发现页与底部导航">
+</p>
+
+</details>
+
+<details>
+<summary><strong>查看发布工作台、个人主页和消息中心</strong></summary>
+
+在发布页拖入视频即可本地预览，确认标题、简介与封面后再上传。发布成功后可直接进入“我的作品”，无需等待首页缓存刷新。
+
+![发布工作台与本地视频预览](docs/screenshots/studio.png)
+
+<p align="center">
+  <img src="docs/screenshots/mine-sm.png" width="34%" alt="手机端个人主页和新发布的作品">
+  <img src="docs/screenshots/activity-sm.png" width="34%" alt="手机端点赞与关注通知">
+</p>
+
+消息支持按未读状态和类型筛选已加载的记录，也可继续加载更早的消息。
+
+</details>
+
+<sub>界面取自本地 React 应用。发现页和浏览演示使用本地作品与模拟登录状态。发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
+
+<a id="design"></a>
+
+## 从发布到推荐
 
 ```mermaid
 flowchart TD
-    Web["React / Nginx"] --> API["Go API (Gin)"]
-    API --> DB[("MySQL")]
-    API --> Cache[("Redis")]
-    API --> MQ["RabbitMQ"]
-    DB --> Relay["Outbox Relay"]
-    Relay --> MQ
-    MQ --> Worker["Go Worker"]
-    Worker --> DB
-    Worker --> Cache
+    Web["React · Nginx"] --> API["Gin API"]
+    API -->|作品与 Outbox 同事务写入| DB[("MySQL")]
+    API -->|缓存与互动计数| Redis[("Redis")]
+    API -->|互动事件| MQ["RabbitMQ"]
+    subgraph Worker["Go Worker"]
+        Relay["Outbox Relay"]
+        Consumers["分发、互动与向量消费者"]
+    end
+    DB -->|读取待投递事件| Relay
+    Relay -->|发布并等待确认| MQ
+    MQ --> Consumers
+    Consumers -->|落库| DB
+    Consumers -->|更新关注流| Redis
 ```
 
-API 处理 HTTP 请求，Worker 负责异步分发、互动落库和向量生成。播放事件与当日曝光聚合在 API 的数据库事务中完成；播放消费队列当前保留排空外壳，不再执行二次聚合补偿。
+### 三条值得跟读的链路
 
-内部采用 `interfaces → application → domain` 依赖方向，`infra` 实现存储、缓存、消息等端口，通过组合根装配。
+| 场景 | 关键决策与代价 | 源码入口 |
+| --- | --- | --- |
+| 发布后进程中断 | 作品与 Outbox 一起提交，Relay 等待发布确认。重投可能带来重复消息，消费者需要幂等。 | [Relay](apps/api/internal/application/outbox/relay.go) · [集成测试](apps/api/test/integration/outbox_integration_test.go) |
+| 大量粉丝关注同一作者 | 普通作者推送到粉丝收件箱，大 V 写作者发件箱。减少发布时的写入量，读取时需要合并、过滤和补读。 | [分发](apps/api/internal/application/clip/fanout_worker.go) · [关注流](apps/api/internal/application/feed/following.go) |
+| 个性化排序与翻页 | 热度、兴趣、新鲜度按 70% / 20% / 10% 加权。先截页再按作者轮流展示，游标沿用重排前的排序边界。 | [打分](apps/api/internal/domain/recommendation/entity.go) · [分页](apps/api/internal/application/recommendation/service.go) |
 
-## 快速开始
+<details>
+<summary>四种 Feed 分别怎么读？</summary>
 
-需要 Docker 与 Docker Compose。克隆仓库后，在包含上述功能的开发分支上从根目录执行：
+| 场景 | 数据路径 |
+| --- | --- |
+| [最新](apps/api/internal/application/feed/service.go) | 按发布时间和 ID 翻页，页缓存配合 singleflight 合并并发回源，空结果短期缓存。 |
+| [热门](apps/api/internal/application/feed/hot.go) | 合并最近 60 个 Redis 分钟桶的互动净变化。MySQL 兜底按累计互动和发布时间衰减计算，排名可能不同。 |
+| [关注](apps/api/internal/application/feed/following.go) | 合并关注作者的推送与拉取结果，批量补齐卡片和计数。 |
+| [推荐](apps/api/internal/application/feed/for_you.go) | 过滤近期曝光，用历史播放和完播构建兴趣向量。跳过整页缓存，卡片不足时最多再读一轮。 |
+
+标题经 [N-gram 特征哈希](apps/api/internal/domain/embedding/hash_ngram.go) 生成 256 维向量。相似度依赖文本片段重合，对同义表达的识别能力有限。分页快照固定时间基准，互动计数仍会变化。
+
+</details>
+
+<a id="quickstart"></a>
+
+## 本地启动
+
+安装 Docker 和 Docker Compose，在仓库根目录运行。若已有 `.env`，请保留现有配置。
 
 ```bash
 cd apps
-cp .env.example .env
+test -f .env || cp .env.example .env
 docker compose up -d --build
 ```
 
-Windows PowerShell 可用 `Copy-Item .env.example .env` 替代 `cp`。
+<details>
+<summary>Windows PowerShell 启动与端口冲突处理</summary>
 
-| 服务 | 地址 |
-|---|---|
-| Web | http://localhost:8088 |
-| API 健康检查 | http://localhost:8090/health |
-| RabbitMQ 管理台 | http://localhost:15673 |
-
-打开 Web，注册账号、上传媒体并发布作品，再查看最新、热门、关注等 Feed。
-
-可选监控：
-
-```bash
-docker compose --profile monitoring up -d prometheus grafana
+```powershell
+cd apps
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+docker compose up -d --build
 ```
 
-Grafana 默认端口 3000，Prometheus 默认端口 19090。以上示例配置仅用于本地开发，部署到其他环境须替换默认凭据。完整配置、端口和测试方式见 [工程参考](docs/engineering-reference.md)。
+如果 Windows 拒绝绑定 8090，确认 18090 空闲后，可在同一个 PowerShell 窗口执行以下命令。容器间通信仍使用 8090。
 
-## 功能展示
+```powershell
+$env:API_PORT = "18090"
+docker compose up -d
+Invoke-RestMethod http://localhost:18090/health
+```
 
-| 作品详情与播放 | 消息中心 |
-|---|---|
-| ![作品详情](docs/screenshots/detail.png) | ![消息中心](docs/screenshots/messages.png) |
+用 Vite 单独开发前端时，在 `apps/web` 中设置 `$env:PULSEFEED_API = "http://127.0.0.1:18090"`，然后运行 `npm ci` 和 `npm run dev`。
 
-## 工程结构
+</details>
 
-- `apps/api`：Go API、业务用例、领域模型、存储适配器和 Worker。
-- `apps/web`：React + Vite，包含内容流、上传、消息、个人主页和播放器。
-- `apps/monitoring`：Prometheus 和 Grafana 配置。
-- `docs`：架构、接口、分片上传及工程参考。
+| 默认服务 | 地址 |
+| --- | --- |
+| Web | [localhost:8088](http://localhost:8088) |
+| API 健康检查 | [localhost:8090/health](http://localhost:8090/health) |
+| RabbitMQ 管理台 | [localhost:15673](http://localhost:15673) |
+
+首次使用可注册账号，上传并发布一条作品，再从“最新”进入详情。用第二个账号关注作者、点赞或评论，观察关注流和消息变化。
+
+<details>
+<summary>启动可选监控</summary>
+
+在 `apps` 目录运行 `docker compose --profile monitoring up -d prometheus grafana`。Grafana 默认端口为 3000，Prometheus 为 19090。默认凭据仅供本地开发使用。
+
+</details>
+
+<a id="verify"></a>
 
 ## 测试与开发
 

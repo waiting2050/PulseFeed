@@ -29,13 +29,39 @@ function messageMeta(kind) {
 export default function MessagesPage({ unread, onUnreadChange }) {
   const messages = useApi(() => api.messages({ limit: 20 }), [])
   const [items, setItems] = useState([])
+  const [filter, setFilter] = useState('全部')
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [cursor, setCursor] = useState('')
   const [marking, setMarking] = useState(false)
   const [markingId, setMarkingId] = useState(0)
   const [feedback, setFeedback] = useState(null)
 
   useEffect(() => {
-    if (messages.data) setItems(messages.data.items || [])
+    if (!messages.data) return
+    setItems(messages.data.items || [])
+    setCursor(messages.data.has_more ? messages.data.next_cursor : '')
   }, [messages.data])
+
+  const busy = Boolean(marking || markingId || loadingMore || messages.loading)
+  const visible = items.filter(item => filter === '全部' ||
+    (filter === '未读' ? !item.read : messageMeta(item.kind).label === filter))
+
+  async function loadMore() {
+    if (!cursor || busy) return
+    setLoadingMore(true)
+    try {
+      const page = await api.messages({ limit: 20, cursor })
+      setItems(previous => {
+        const seen = new Set(previous.map(item => item.id))
+        return previous.concat((page.items || []).filter(item => !seen.has(item.id)))
+      })
+      setCursor(page.has_more ? page.next_cursor : '')
+    } catch (err) {
+      setFeedback({ text: err.message, tone: 'error' })
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   // 以服务端未读数为准刷新顶栏角标，避免本地累加与服务端口径漂移。
   async function refreshUnread() {
@@ -83,7 +109,7 @@ export default function MessagesPage({ unread, onUnreadChange }) {
   }
 
   async function handleMarkAllRead() {
-    if (marking) return
+    if (busy) return
     setMarking(true)
     setFeedback(null)
     try {
@@ -102,11 +128,11 @@ export default function MessagesPage({ unread, onUnreadChange }) {
   const showEmpty = !messages.loading && !messages.error && items.length === 0
 
   return (
-    <section className="pf-list-page" aria-labelledby="pf-messages-title">
+    <section className="pf-list-page pf-inbox" aria-labelledby="pf-messages-title">
       <div className="pf-page-head">
         <div>
           <h1 id="pf-messages-title" className="pf-page-title">
-            消息
+            消息中心
           </h1>
           <p className="pf-page-hint">
             未读 <span className="pf-num">{unread}</span> 条
@@ -116,13 +142,19 @@ export default function MessagesPage({ unread, onUnreadChange }) {
           type="button"
           className="pf-ghost-btn"
           onClick={handleMarkAllRead}
-          disabled={marking || unread === 0}
+          disabled={busy || unread === 0}
         >
           {marking ? <Spinner label="正在标记已读" /> : null}
           {marking ? '处理中…' : '全部标记已读'}
         </button>
       </div>
 
+      <div className="pf-filters" role="group" aria-label="筛选已加载的消息">
+        {['全部', '未读', '点赞', '评论', '关注', '系统'].map(label => (
+          <button key={label} type="button" aria-pressed={label === filter}
+            onClick={() => setFilter(label)}>{label}</button>
+        ))}
+      </div>
       <ErrorBanner message={messages.error} onRetry={messages.retry} />
 
       {feedback ? (
@@ -148,24 +180,27 @@ export default function MessagesPage({ unread, onUnreadChange }) {
         />
       ) : null}
 
-      {items.length > 0 ? (
+      {items.length > 0 && !visible.length && (
+        <p className="pf-end">{cursor ? '已加载的消息中没有匹配项，可继续加载。' : '这个分类暂无消息'}</p>
+      )}
+      {visible.length > 0 ? (
         <ul className="pf-message-list" aria-label="消息列表">
-          {items.map((message) => {
+          {visible.map((message) => {
             const meta = messageMeta(message.kind)
-            const busy = markingId === message.id
+            const pending = markingId === message.id
             return (
               <li key={message.id}>
                 <button
                   type="button"
                   className={message.read ? 'pf-message' : 'pf-message is-unread'}
                   onClick={() => handleMarkRead(message)}
-                  disabled={message.read || marking || busy}
+                  disabled={message.read || busy}
                 >
                   <span
                     className={`pf-message-icon is-${String(message.kind || 'system').toLowerCase()}`}
                     aria-hidden="true"
                   >
-                    {busy ? <Spinner label="正在标记已读" /> : <Icon name={meta.icon} size={18} />}
+                    {pending ? <Spinner label="正在标记已读" /> : <Icon name={meta.icon} size={18} />}
                   </span>
                   <span className="pf-message-main">
                     <span className="pf-message-head">
@@ -189,6 +224,13 @@ export default function MessagesPage({ unread, onUnreadChange }) {
           })}
         </ul>
       ) : null}
+      {cursor && (
+        <div className="pf-load-more">
+          <button className="pf-ghost-btn" type="button" disabled={busy} onClick={loadMore}>
+            {loadingMore ? '加载中…' : '加载更早的消息'}
+          </button>
+        </div>
+      )}
     </section>
   )
 }

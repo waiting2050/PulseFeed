@@ -15,6 +15,7 @@ const reportedEvents = new Set()
 
 export default function ClipCard({
   item,
+  rank,
   scene,
   busy,
   onLike,
@@ -150,6 +151,7 @@ export default function ClipCard({
       <div className="pf-card-body">
         <h3 className="pf-card-title" title={title}>
           <button type="button" className="pf-card-title-btn" onClick={() => onOpen(item)}>
+            {rank && <span className="pf-rank" aria-label={`第 ${rank} 名`}>{String(rank).padStart(2, '0')}</span>}
             {title}
           </button>
         </h3>
