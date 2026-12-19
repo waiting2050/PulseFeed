@@ -158,6 +158,8 @@ Invoke-RestMethod http://localhost:18090/health
 
 ## 测试与开发
 
+[查看 2026-12-19 验证与压测报告](docs/verification-2026-12-19.md)：记录真实依赖集成测试、最新流 HTTP 短测和 Prometheus 监控图，并说明测试范围。
+
 ```bash
 cd apps/api
 go build ./...
