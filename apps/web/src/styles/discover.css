@@ -1,0 +1,120 @@
+/* One card per clip in either layout. The lead poster shares the inline player. */
+.pf-feed-page .pf-feed-heading { gap: 10px; align-items: center; padding: 0 0 24px; }
+.pf-feed-page .pf-feed-heading h1 { margin: 0 24px 0 0; font-size: 26px; }
+.pf-feed-heading .pf-scene-row { flex: 1; margin: 0; border: none; }
+.pf-feed-heading .pf-scene-hint { margin: 0 6px 0 auto; }
+.pf-feed-heading .pf-scene { padding: 10px 2px; min-height: 42px; }
+.pf-feed-heading .pf-scene-tabs { align-items: center; border-radius: 0; }
+.pf-feed-heading .pf-layout-switch, .pf-feed-heading .pf-feed-refresh {
+  height: 40px; flex: none; border-radius: 12px; border: 1px solid var(--line);
+  display: inline-flex; align-items: center; justify-content: center; color: var(--text-2);
+  background: var(--surface-1);
+}
+.pf-feed-heading .pf-layout-switch { width: 40px; padding: 0; }
+.pf-feed-heading .pf-layout-switch:hover { background: var(--surface-3); color: white; }
+.pf-feed-page .pf-card-title-btn { overflow-wrap: anywhere; }
+.pf-feed-page .pf-card[data-wide] {
+  grid-column: 1 / -1; position: relative; isolation: isolate; border-radius: 20px;
+  --inset: clamp(28px, 3vw, 58px);
+}
+.pf-card[data-wide] .pf-card-media { border-radius: 20px; }
+.pf-card[data-wide] .pf-cover { aspect-ratio: auto; height: clamp(320px, 26vw, 475px); }
+.pf-card[data-wide]:not([data-spotlight]) .pf-player-video,
+.pf-player-card:fullscreen .pf-player-video { object-fit: contain; }
+.pf-card[data-wide]:not([data-spotlight]) .pf-card-body { padding: 15px 18px 10px; }
+.pf-feed-page .pf-card[data-wide] .pf-actions { max-width: 355px; width: 100%; }
+.pf-card[data-spotlight] .pf-player:not(:fullscreen)::after,
+.pf-card[data-spotlight] .pf-cover:not(:has(.pf-player))::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, #080b17d9, #080b1759 52%, transparent 84%),
+              linear-gradient(0deg, #080b1780, transparent 50%);
+}
+.pf-card[data-spotlight] .pf-card-body {
+  position: absolute; inset: auto var(--inset) var(--inset); z-index: 2;
+  padding: 0 0 66px; gap: 10px; pointer-events: none; color: white;
+}
+.pf-card[data-spotlight] .pf-card-body button { pointer-events: auto; }
+.pf-spot-label {
+  display: inline-flex; gap: 8px; align-items: center; letter-spacing: .12em;
+  color: white; font-weight: 600; font-size: 13px;
+}
+.pf-spot-label svg { color: #ff6381; }
+.pf-card[data-spotlight] .pf-card-title { line-height: 1.24; max-width: 77%; }
+.pf-card[data-spotlight] .pf-card-title-btn {
+  font-size: clamp(32px, 3vw, 56px); font-weight: 700; line-height: 1.24;
+  letter-spacing: .01em; -webkit-line-clamp: 1; color: white;
+}
+.pf-card[data-spotlight] .pf-card-title-btn:hover { color: #ffcad4; }
+.pf-card[data-spotlight] .pf-card-desc {
+  color: #f3f3fa; font-size: 15px; max-width: 68%; overflow-wrap: anywhere;
+}
+.pf-card[data-spotlight] .pf-creator { margin: 4px 0 0; max-width: 65%; }
+.pf-card[data-spotlight] .pf-creator-name { color: white; font-size: 14px; }
+.pf-card[data-spotlight] .pf-creator-time { margin-left: 6px; color: #e4e5ea; }
+.pf-card[data-spotlight] .pf-follow-btn-sm[aria-pressed=false] { background: #ffffff24; color: white; }
+.pf-feed-page .pf-card[data-spotlight] .pf-actions {
+  position: absolute; right: 0; bottom: 0; padding: 0 8px; max-width: 304px;
+  background: #090d197a; backdrop-filter: blur(14px); border: 1px solid #ffffff24; border-radius: 30px;
+}
+.pf-feed-page .pf-card[data-spotlight] .pf-act { height: 44px; border-radius: 24px; }
+.pf-card[data-spotlight] .pf-act:not([aria-pressed=true]) { color: white; }
+.pf-card[data-spotlight] .pf-cover-badge { inset: 18px auto auto 18px; opacity: 1; }
+.pf-card[data-spotlight] .pf-card-detail { top: 12px; right: 14px; left: auto; }
+.pf-feed-page .pf-card[data-spotlight] .pf-player:not(:fullscreen) .pf-player-center {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  inset: auto auto var(--inset) var(--inset); transform: none;
+  width: 128px; height: 46px; border-radius: 28px; opacity: 1;
+  background: white; border: 0; color: #10111b; font-weight: 700; font-size: 15px;
+}
+.pf-card[data-spotlight] .pf-player:not(:fullscreen) .pf-player-center::after { content: '立即播放'; }
+.pf-feed-page .pf-card[data-spotlight] .pf-player-center:hover { background: #ffe5eb; }
+.pf-card[data-spotlight] .pf-player:not(:fullscreen) .pf-player-bar { display: none; }
+.pf-card[data-wide]:not([data-spotlight]) .pf-cover-badge { display: none; }
+@media (max-width: 1060px) {
+  .pf-feed-heading .pf-scene-hint { display: none; }
+}
+@media (max-width: 760px) {
+  .pf-feed-page .pf-feed-heading { gap: 6px; padding: 0 0 16px; }
+  .pf-feed-heading h1, .pf-feed-heading .pf-feed-refresh span {
+    position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden;
+  }
+  .pf-feed-heading .pf-scene-tabs { gap: clamp(10px, 4.2vw, 22px); }
+  .pf-feed-heading .pf-scene { padding: 10px 1px; }
+  .pf-feed-heading .pf-feed-refresh { width: 40px; padding: 0; }
+  .pf-feed-page .pf-card[data-wide] { --inset: 18px; }
+  .pf-card[data-wide] .pf-cover { height: clamp(332px, 89vw, 390px); }
+  .pf-card[data-spotlight] .pf-player:not(:fullscreen)::after,
+  .pf-card[data-spotlight] .pf-cover:not(:has(.pf-player))::after {
+    background: linear-gradient(0deg, #070914f5, #0709149c 49%, transparent 95%);
+  }
+  .pf-card[data-spotlight] .pf-card-body { gap: 7px; padding-bottom: 58px; }
+  .pf-card[data-spotlight] .pf-card-title-btn { font-size: 27px; }
+  .pf-card[data-spotlight] .pf-card-title, .pf-card[data-spotlight] .pf-creator,
+  .pf-card[data-spotlight] .pf-card-desc { max-width: 100%; }
+  .pf-card[data-spotlight] .pf-card-desc { font-size: 13px; }
+  .pf-feed-page .pf-card[data-spotlight] .pf-player:not(:fullscreen) .pf-player-center {
+    width: 102px; height: 44px; font-size: 13px; gap: 2px;
+  }
+  .pf-feed-page .pf-card[data-spotlight] .pf-actions {
+    width: min(190px, calc(100% - 110px)); padding: 0; gap: 0; border: 0; background: transparent;
+    backdrop-filter: none;
+  }
+  .pf-card[data-spotlight] .pf-act[data-kind=play] { display: none; }
+  .pf-card[data-spotlight] .pf-act { gap: 3px; }
+}
+
+/* Demo / short feeds: a pair of clips fills the remaining row. */
+@media (min-width: 761px) {
+  .pf-feed-page .pf-grid:has(> [data-wide]):has(> .pf-card:nth-child(3):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pf-card[data-spotlight] .pf-player-video, .pf-card[data-spotlight] .pf-cover > img {
+    object-position: 50% 23%;
+  }
+}
+.pf-card[data-spotlight] .pf-creator-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 420px) {
+  .pf-card[data-spotlight] .pf-act-count { display: none; }
+  .pf-card[data-spotlight] .pf-act svg { width: 20px; height: 20px; }
+  .pf-feed-page .pf-card[data-spotlight] .pf-actions { max-width: 150px; }
+}

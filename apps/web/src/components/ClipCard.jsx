@@ -15,6 +15,7 @@ const reportedEvents = new Set()
 
 export default function ClipCard({
   item,
+  featured = false,
   rank,
   scene,
   busy,
@@ -33,6 +34,8 @@ export default function ClipCard({
   const creatorName = (creator && creator.nickname) || `创作者 ${item.creator_id}`
   const canFollow = Boolean(creator && creatorId && creatorId !== viewerId && onFollow)
   const duration = formatDuration(item.duration_ms)
+  const [watching, setWatching] = useState(false)
+  const spotlight = featured && !watching
   const [videoFailed, setVideoFailed] = useState(false)
   const hasVideo = Boolean(item.video_url) && !videoFailed
   const cardRef = useRef(null)
@@ -95,11 +98,12 @@ export default function ClipCard({
   // 播完上报 complete，watch_ms 取本会话累计播放时长。
   function handlePlayComplete(sessionEventId, playedMs) {
     playedRef.current = true
+    setWatching(false)
     reportEvent('complete', `${sessionEventId}:complete`, playedMs, true)
   }
 
   return (
-    <article ref={cardRef} className="pf-card">
+    <article ref={cardRef} className="pf-card" data-wide={featured || undefined} data-spotlight={spotlight || undefined}>
       <div className="pf-card-media">
         <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
           {hasVideo ? (
@@ -110,10 +114,13 @@ export default function ClipCard({
               title={title}
               variant="card"
               suspended={suspended}
-              onPlayStart={() => onPlay?.(item.clip_id)}
+              onPlayStart={() => {
+                setWatching(true)
+                onPlay?.(item.clip_id)
+              }}
               onPlayReport={handlePlayReport}
               onPlayComplete={handlePlayComplete}
-              onError={() => setVideoFailed(true)}
+              onError={() => { setVideoFailed(true); setWatching(false) }}
             />
           ) : null}
           {!hasVideo ? (
@@ -149,9 +156,15 @@ export default function ClipCard({
       </div>
 
       <div className="pf-card-body">
+        {spotlight && (
+          <span className="pf-spot-label">
+            <Icon name="pulse" size={20} strokeWidth={2.3} />
+            {{ latest: '最新发布', hot: '热榜首位', following: '关注动态', 'for-you': '为你推荐' }[scene]}
+          </span>
+        )}
         <h3 className="pf-card-title" title={title}>
           <button type="button" className="pf-card-title-btn" onClick={() => onOpen(item)}>
-            {rank && <span className="pf-rank" aria-label={`第 ${rank} 名`}>{String(rank).padStart(2, '0')}</span>}
+            {rank && !spotlight && <span className="pf-rank" aria-label={`第 ${rank} 名`}>{String(rank).padStart(2, '0')}</span>}
             {title}
           </button>
         </h3>

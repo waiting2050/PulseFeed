@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>PulseFeed · 项目封面</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; width: 1680px; height: 658px; overflow: hidden; color: white;
+    font-family: Arial, "Noto Sans CJK SC", sans-serif;
+    background: radial-gradient(ellipse at 57% 108%, #8c3455 0%, transparent 50%),
+      radial-gradient(ellipse at 65% 20%, #2d365a 0%, transparent 63%), #0d101d }
+  .brand { position: absolute; top: 152px; left: 78px; display: flex; align-items: center;
+    gap: 23px; font: bold 111px/1 Arial, sans-serif; letter-spacing: -6px }
+  .mark { border-radius: 32px; background: linear-gradient(135deg, #ff8054, #ff205a 70%) }
+  h1 { position: absolute; top: 293px; left: 81px; font-size: 48px; letter-spacing: 3px; margin: 0 }
+  p { position: absolute; top: 407px; left: 83px; color: #d7dcee; font: 32px/1 Arial, sans-serif; margin: 0 }
+  b { margin: 0 18px; color: #ff6382 }
+  .wave { position: absolute; bottom: 0; left: 0 }
+  img { position: absolute; border: 6px solid #ffffff30; border-radius: 24px; box-shadow: 0 25px 56px #040717ae }
+  .desktop { width: 912px; top: 61px; left: 846px; transform: rotate(-3deg) }
+  .phone { width: 247px; left: 744px; top: 106px; transform: rotate(4deg); border-radius: 32px }
+</style>
+<svg width="1120" height="244" class="wave" viewBox="0 0 1120 244" fill="none" aria-hidden="true">
+  <defs><linearGradient id="pulse"><stop stop-color="#ff3a68"/><stop offset=".53" stop-color="#ff8d76"/><stop offset="1" stop-color="#8c78bd"/></linearGradient></defs>
+  <g stroke="url(#pulse)" stroke-width="1.5" opacity=".77"></g>
+</svg>
+<div class="brand">
+  <svg class="mark" width="108" height="108" viewBox="0 0 24 24">
+    <path d="M3 12h4l3-8 4 16 3-8h4" fill="none" stroke="white" stroke-width="1.6" stroke-linejoin="round"/>
+  </svg>
+  PulseFeed
+</div>
+<h1>短视频分发与推荐系统</h1>
+<p>Go<b>·</b>MySQL<b>·</b>Redis<b>·</b>RabbitMQ</p>
+<img class="desktop" src="../previews/feed-1440.jpg" alt="桌面发现页">
+<img class="phone" src="../previews/feed-390.jpg" alt="手机发现页">
+<script>
+  for (let i = 0; i < 28; i++) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+    path.setAttribute('d', 'M-20 ' + (79 + 5*i) + ' C 236 ' + (320 - 3*i) + ' 460 ' + (-32 + 5*i) + ' 730 ' + (125 + 3*i) + ' S 940 30 1120 100')
+    document.querySelector('.wave g').appendChild(path)
+  }
+</script>
+</html>

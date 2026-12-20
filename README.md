@@ -1,23 +1,19 @@
-![PulseFeed · Go 短视频分发与推荐系统，桌面与移动端预览](docs/screenshots/cover.webp)
+[![PulseFeed · Go 短视频分发与推荐系统，点击查看桌面与手机演示](docs/screenshots/discovery-cover.jpg)](#tour)
 
 <p align="center">
-  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Go" src="https://img.shields.io/badge/Go-12212D?logo=go">
-  <img alt="React" src="https://img.shields.io/badge/React-12212D?logo=react">
-  <img alt="MySQL" src="https://img.shields.io/badge/MySQL-12212D?logo=mysql&amp;logoColor=73B6EA">
-  <img alt="Redis" src="https://img.shields.io/badge/Redis-12212D?logo=redis">
-  <img alt="RabbitMQ" src="https://img.shields.io/badge/RabbitMQ-12212D?logo=rabbitmq">
+  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  　<a href="#quickstart"><strong>本地启动</strong></a>　·　<a href="#tour">界面预览</a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>
 </p>
 
-<p align="center">
-  <a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="#tour">产品演示</a>　·　<a href="#quickstart">本地启动</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>
-</p>
+**PulseFeed** 是用 Go 和 React 实现的短视频平台。Gin API 接收请求，独立 Worker 异步分发作品、持久化互动并生成标题向量。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
 
-**PulseFeed** 用 Go 和 React 实现短视频发布、浏览与互动。后端采用模块化单体，Gin API 处理请求，Worker 异步分发视频、持久化互动并生成标题向量。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
+| 发布后进程退出 | 百万粉丝作者发视频 | 最新流首页缓存失效 |
+| :--- | :--- | :--- |
+| [事务 Outbox](#design) 保留待投递事件，Relay 继续发送 | [推拉结合](#design) 在 1 万粉丝处切换分发路径 | [同页并发回源](docs/latest-evidence.md) 实测 640 次请求只触发 10 次列表查询¹ |
 
-**本地试跑**　[配置环境并启动](#quickstart) → [导入 3 条原创短片](#demo) → [打开 Web](http://localhost:8088)
+¹ 本地 Latest 首页冷缓存实验，10 批 × 64 并发，每批使用独立缓存键。统计范围为列表查询，详见[测试条件](#verify)。
 
-**直接看界面**　[桌面发现页](docs/screenshots/discover.png) · [手机导航](docs/screenshots/mobile.png) · [播放演示](docs/screenshots/tour.gif)
+**试跑**　[启动服务](#quickstart) → [导入三条原创短片](#demo) → [打开 Web](http://localhost:8088)　　**预览**　[桌面](docs/screenshots/feed-1440.jpg) · [手机](docs/screenshots/feed-390.jpg)
 
 <details>
 <summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
@@ -135,21 +131,25 @@ node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
 
 ## 产品演示
 
-![从发现页进入作品、切换视频并查看热榜](docs/screenshots/tour.gif)
+<p align="center">
+  <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="桌面端大图与网格"></a>
+  <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
+</p>
+
+点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。
+
+<sub>以上为 [Chrome 自动验收](apps/web/e2e/discover.cjs) 对生产构建的截图。视频来自仓库原创素材，用户、互动计数和时间为演示数据。</sub>
 
 <details>
-<summary><strong>发现页、播放详情、移动端与登录页</strong></summary>
+<summary><strong>播放手势、详情与登录页</strong></summary>
 
-![发现页](docs/screenshots/discover.png)
-
-点击标题打开详情。手机上在视频上半区快速上滑看下一条、下滑返回上一条。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+手机上在视频上半区快速上滑看下一条、下滑返回上一条。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
 
 ![作品详情与评论](docs/screenshots/viewer.png)
 
-<p align="center">
-  <img src="docs/screenshots/access.png" width="74%" alt="桌面端登录页">
-  <img src="docs/screenshots/mobile.png" width="22%" alt="移动端发现页与底部导航">
-</p>
+![桌面端登录页](docs/screenshots/access.png)
+
+[旧版网格的浏览与切换录像](docs/screenshots/tour.gif)
 
 </details>
 
@@ -169,7 +169,7 @@ node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
 
 </details>
 
-<sub>界面取自本地 React 应用。发现页和浏览演示使用本地作品与模拟登录状态。发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
+<sub>发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
 
 <a id="quickstart"></a>
 
@@ -210,7 +210,9 @@ Invoke-RestMethod http://localhost:18090/health
 | API 健康检查 | [localhost:8090/health](http://localhost:8090/health) |
 | RabbitMQ 管理台 | [localhost:15673](http://localhost:15673) |
 
-<a id="demo"></a>\n\n### 一键导入演示内容
+<a id="demo"></a>
+
+### 一键导入演示内容
 
 <details>
 <summary>想在演示后只清掉示例数据？先用独立 Compose 项目启动</summary>
@@ -284,7 +286,9 @@ npm run test
 npm run build
 ```
 
-CI 对后端执行 build/vet/test，前端先用 Node 测试 Feed 进度缓存与滑动手势，再构建生产包。
+[CI 配置](.github/workflows/ci.yml) 对后端执行格式检查、构建、vet 和默认测试。Web 运行 Node 单测、演示脚本测试和生产构建。PR 与 main 还会用 Chrome 检查 320、390、768、1440 四种宽度的发现页。运行产物 `discovery-previews` 包含界面截图和封面。
+
+PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，运行带 `integration` 标签的集成测试，并对 Feed、缓存、互动和 MQ 运行 `go test -race`。分支上的默认 Go 测试不包含这组验证。
 
 </details>
 
@@ -294,10 +298,11 @@ CI 对后端执行 build/vet/test，前端先用 Node 测试 Feed 进度缓存�
 - Redis 与数据库异步写入仍存在一致性窗口，需要更完整的故障恢复和对账验证。
 - 推荐是轻量文本向量基线，不是训练过的深度推荐模型。
 - 媒体本地存储与多实例部署需要共享存储方案；K8s 清单未经集群级验证。
-- 前端尚需补全端到端测试。
+- 浏览器演练已覆盖真实登录、播放和收藏，上传界面及评论交互仍需补充端到端测试。
 
 ## 详细文档
 
+- [连点回退、断点续传与镜像回滚实录](docs/delivery-rehearsal.md)
 - [架构与数据流](docs/architecture.md)
 - [接口与端口](docs/routes-snapshot.md)
 - [分片上传设计](docs/chunked-upload-design.md)

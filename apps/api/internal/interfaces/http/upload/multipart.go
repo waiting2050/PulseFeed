@@ -172,27 +172,31 @@ func (h *Handler) InitMultipart(c *gin.Context) {
 	// 兜底清扫只在 init 内触发，且进程内最多每 10 分钟一次，不额外起后台 goroutine。
 	h.maybeSweep(ctx)
 
-	reusable, err := h.multipart.FindReusable(ctx, userID, req.Filename, req.Size, time.Now().Add(-sessionTTL))
-	if err == nil {
-		parts, listErr := h.multipart.ListPartNumbers(ctx, reusable.UploadID)
-		if listErr != nil {
-			log.Printf("warning: 读取已传分片失败 (upload_id=%s): %v", reusable.UploadID, listErr)
-			fail(c, http.StatusInternalServerError, "读取上传会话失败")
+	// A filename and length cannot establish identity. Clients without a
+	// whole-file digest resume explicitly via their own upload ID.
+	if req.SHA256 != "" {
+		reusable, findErr := h.multipart.FindReusable(ctx, userID, req.Filename, req.Size, time.Now().Add(-sessionTTL))
+		if findErr != nil && !errors.Is(findErr, domupload.ErrSessionNotFound) {
+			log.Printf("warning: 查询可复用上传会话失败 (user_id=%d): %v", userID, findErr)
+			fail(c, http.StatusInternalServerError, "初始化上传会话失败")
 			return
 		}
-		ok(c, http.StatusOK, initMultipartResponse{
-			UploadID:      reusable.UploadID,
-			ChunkSize:     reusable.ChunkSize,
-			TotalParts:    reusable.TotalParts,
-			UploadedParts: parts,
-			Status:        reusable.Status.String(),
-		})
-		return
-	}
-	if !errors.Is(err, domupload.ErrSessionNotFound) {
-		log.Printf("warning: 查询可复用上传会话失败 (user_id=%d): %v", userID, err)
-		fail(c, http.StatusInternalServerError, "初始化上传会话失败")
-		return
+		if findErr == nil && reusable.Kind == kind && reusable.SHA256 == req.SHA256 {
+			parts, listErr := h.multipart.ListPartNumbers(ctx, reusable.UploadID)
+			if listErr != nil {
+				log.Printf("warning: 读取已传分片失败 (upload_id=%s): %v", reusable.UploadID, listErr)
+				fail(c, http.StatusInternalServerError, "读取上传会话失败")
+				return
+			}
+			ok(c, http.StatusOK, initMultipartResponse{
+				UploadID:      reusable.UploadID,
+				ChunkSize:     reusable.ChunkSize,
+				TotalParts:    reusable.TotalParts,
+				UploadedParts: parts,
+				Status:        reusable.Status.String(),
+			})
+			return
+		}
 	}
 
 	active, err := h.multipart.CountActive(ctx, userID)
@@ -505,7 +509,11 @@ func (h *Handler) CompleteMultipart(c *gin.Context) {
 		return
 	}
 
-	// 校验期望哈希：请求体优先，其次会话列；请求体提供而会话列为空时条件回填。
+	// The digest supplied at initialization is part of the session identity.
+	if session.SHA256 != "" && req.SHA256 != "" && req.SHA256 != session.SHA256 {
+		h.failMerge(c, session, "文件校验值与初始化时不一致", http.StatusBadRequest)
+		return
+	}
 	expected := req.SHA256
 	if expected == "" {
 		expected = session.SHA256

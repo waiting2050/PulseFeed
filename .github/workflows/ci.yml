@@ -1,18 +1,22 @@
 name: CI
 
-# 后端改动与前端改动分开跑：任一被修改就触发，避免只改文档时浪费构建时间。
+# 普通分支推送先跑快速检查。浏览器和真实依赖在 PR 与主分支验证。
 on:
   push:
     paths:
       - 'apps/api/**'
       - 'apps/web/**'
       - 'scripts/seed-demo*.mjs'
+      - 'scripts/demo/**'
+      - 'apps/docker-compose.yml'
       - '.github/workflows/**'
   pull_request:
     paths:
       - 'apps/api/**'
       - 'apps/web/**'
       - 'scripts/seed-demo*.mjs'
+      - 'scripts/demo/**'
+      - 'apps/docker-compose.yml'
       - '.github/workflows/**'
 
 permissions:
@@ -98,3 +102,50 @@ jobs:
 
       - name: build
         run: npm run build
+
+      - name: Check discovery on desktop and touch screens
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node e2e/discover.cjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: discovery-previews
+          path: apps/web/previews/*.jpg
+          if-no-files-found: ignore
+          retention-days: 7
+
+  integration:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    name: MySQL / Redis / RabbitMQ + race
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    defaults:
+      run:
+        working-directory: apps
+    env:
+      COMPOSE_PROJECT_NAME: pulsefeed-ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+          cache-dependency-path: apps/api/go.sum
+      - name: Start disposable services on the integration suite's default ports
+        run: docker compose up -d --wait --wait-timeout 150 mysql redis rabbitmq
+      - name: Run integration tests against fresh services
+        working-directory: apps/api
+        run: go test -tags=integration -count=1 -timeout=6m -v ./test/integration
+      - name: Race detector for Feed, interactions and cache
+        working-directory: apps/api
+        run: go test -race -count=1 ./internal/application/feed ./internal/infra/cache ./internal/application/interaction ./internal/infra/mq
+      - name: Show dependency health on failure
+        if: failure()
+        run: docker compose ps -a
+      - name: Remove the runner's disposable services
+        if: always()
+        run: docker compose down --volumes
