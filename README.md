@@ -286,7 +286,7 @@ npm run test
 npm run build
 ```
 
-[CI 配置](.github/workflows/ci.yml) 对后端执行格式检查、构建、vet 和默认测试。Web 运行 Node 单测、演示脚本测试和生产构建，并用 Chrome 检查 320、390、768、1440 四种宽度的发现页。运行产物 `discovery-previews` 包含界面截图和封面。
+[CI 配置](.github/workflows/ci.yml) 对后端执行格式检查、构建、vet 和默认测试。Web 运行 Node 单测、演示脚本测试和生产构建。PR 与 main 还会用 Chrome 检查 320、390、768、1440 四种宽度的发现页。运行产物 `discovery-previews` 包含界面截图和封面。
 
 PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，运行带 `integration` 标签的集成测试，并对 Feed、缓存、互动和 MQ 运行 `go test -race`。分支上的默认 Go 测试不包含这组验证。
 
@@ -298,10 +298,11 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 - Redis 与数据库异步写入仍存在一致性窗口，需要更完整的故障恢复和对账验证。
 - 推荐是轻量文本向量基线，不是训练过的深度推荐模型。
 - 媒体本地存储与多实例部署需要共享存储方案；K8s 清单未经集群级验证。
-- 浏览器回归使用模拟接口。跨页面的真实登录、发布、评论仍需联调。
+- 浏览器演练已覆盖真实登录、播放和收藏，上传界面及评论交互仍需补充端到端测试。
 
 ## 详细文档
 
+- [连点回退、断点续传与镜像回滚实录](docs/delivery-rehearsal.md)
 - [架构与数据流](docs/architecture.md)
 - [接口与端口](docs/routes-snapshot.md)
 - [分片上传设计](docs/chunked-upload-design.md)
