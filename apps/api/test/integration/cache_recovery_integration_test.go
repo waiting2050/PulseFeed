@@ -75,7 +75,7 @@ func (l *latestTrace) Trace(_ context.Context, _ time.Time, fc func() (string, i
 }
 
 // Capture the actual GORM statement outside the timed portion.
-func explainLatest(t *testing.T, ctx context.Context, cursor *domfeed.Cursor, db *gorm.DB) {
+func explainLatest(t *testing.T, ctx context.Context, cursor *domfeed.Cursor, db *gorm.DB) string {
 	t.Helper()
 	trace := &latestTrace{Interface: logger.Discard}
 	repo := infrafeed.New(db.Session(&gorm.Session{Logger: trace}))
@@ -92,12 +92,22 @@ func explainLatest(t *testing.T, ctx context.Context, cursor *domfeed.Cursor, db
 	for _, r := range rows {
 		t.Logf("cursor=%t table=%s access=%s key=%s estimated=%d extra=%s", cursor != nil, r.Table, r.Type, r.Key, r.Rows, r.Extra)
 	}
+	return trace.query
 }
 
 func TestLatestJoinedPlan(t *testing.T) {
 	if err := infrafeed.EnsureTimelineIndex(testDB); err != nil {
 		t.Fatal(err)
 	}
+	for _, scenario := range []struct{ rows, every int }{{2000, 1}, {20000, 1}, {20000, 10}} {
+		t.Run(fmt.Sprintf("rows%d_public%d", scenario.rows, 100/scenario.every), func(t *testing.T) {
+			measureLatestPlan(t, scenario.rows, scenario.every)
+		})
+	}
+}
+
+func measureLatestPlan(t *testing.T, size, every int) {
+	t.Helper()
 	tx := testDB.Begin()
 	if tx.Error != nil {
 		t.Fatal(tx.Error)
@@ -109,8 +119,12 @@ func TestLatestJoinedPlan(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		profiles = append(profiles, infraaccount.UserProfileModel{UserID: int64(880000 + i), Nickname: fmt.Sprintf("author%d", i)})
 	}
-	for i := 0; i < 2000; i++ {
-		clips = append(clips, infraclip.ClipModel{CreatorID: profiles[i%100].UserID, Title: "timeline", VideoURL: "/test.mp4", Status: 1, IdempotencyKey: fmt.Sprintf("plan-%d", i), PublishedAt: now.Add(time.Duration(i) * time.Second)})
+	for i := 0; i < size; i++ {
+		status := 1
+		if i%every != 0 {
+			status = 2
+		}
+		clips = append(clips, infraclip.ClipModel{CreatorID: profiles[i%100].UserID, Title: "timeline", VideoURL: "/test.mp4", Status: status, IdempotencyKey: fmt.Sprintf("plan-%d", i), PublishedAt: now.Add(time.Duration(i) * time.Second)})
 	}
 	for _, v := range []any{&profiles, &clips} {
 		if err := tx.CreateInBatches(v, 200).Error; err != nil {
@@ -125,8 +139,28 @@ func TestLatestJoinedPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	explainLatest(t, ctx, nil, tx)
-	explainLatest(t, ctx, &domfeed.Cursor{PublishedAt: clips[999].PublishedAt, ClipID: clips[999].ID}, tx)
+	middle := clips[size/2]
+	for _, cursor := range []*domfeed.Cursor{nil, {PublishedAt: middle.PublishedAt, ClipID: middle.ID}} {
+		query := explainLatest(t, ctx, cursor, tx)
+		var plan string
+		if err := tx.Raw("EXPLAIN ANALYZE " + query).Row().Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("actual plan, cursor=%t:\n%s", cursor != nil, plan)
+		// Diagnostic only. The optimizer and host load vary across runners.
+		reader := infrafeed.New(tx)
+		var elapsed []time.Duration
+		for i := 0; i < 30; i++ {
+			start := time.Now()
+			rows, err := reader.ListLatestPage(ctx, cursor, 11)
+			elapsed = append(elapsed, time.Since(start))
+			if err != nil || len(rows) != 11 {
+				t.Fatalf("read: rows=%d err=%v", len(rows), err)
+			}
+		}
+		sort.Slice(elapsed, func(i, j int) bool { return elapsed[i] < elapsed[j] })
+		t.Logf("rows=%d public=%d%% cursor=%t reads=30 p95=%v", size, 100/every, cursor != nil, elapsed[28])
+	}
 }
 
 func TestLatestCacheRecovery(t *testing.T) {

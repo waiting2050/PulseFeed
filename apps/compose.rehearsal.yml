@@ -1,0 +1,11 @@
+# Only used on disposable CI runners with locally built image tags.
+services:
+  api:
+    image: pulsefeed-api:${REVISION:?set REVISION}
+    pull_policy: never
+  worker:
+    image: pulsefeed-api:${REVISION:?set REVISION}
+    pull_policy: never
+  web:
+    image: pulsefeed-web:${REVISION:?set REVISION}
+    pull_policy: never
