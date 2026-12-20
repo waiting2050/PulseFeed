@@ -5,6 +5,7 @@ package httpupload
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1046,5 +1047,24 @@ func TestInitDoesNotMixSameNameAndSize(t *testing.T) {
 		if start(first) == start(digest) {
 			t.Fatal("different or unknown content reused an upload")
 		}
+	}
+}
+
+func TestCompleteCannotReplaceInitDigest(t *testing.T) {
+	repo := newFakeUploadRepo()
+	handler, _ := newMultipartTestHandler(t, repo, 4)
+	engine := newMultipartTestEngine(t, handler, 1)
+	content := []byte("abcdefgh")
+	rec := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart", map[string]any{
+		"filename": "same.mp4", "kind": "video", "size": len(content), "sha256": strings.Repeat("0", 64),
+	})
+	_, _, data := decodeMultipartEnvelope(t, rec)
+	id := data["upload_id"].(string)
+	uploadAllParts(t, engine, id, content, 4)
+	result := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart/"+id+"/complete", map[string]any{
+		"sha256": fmt.Sprintf("%x", sha256.Sum256(content)),
+	})
+	if result.Code != http.StatusBadRequest || repo.statusOf(id) != domupload.StatusFailed {
+		t.Fatalf("changed digest accepted: %d %s", result.Code, result.Body.String())
 	}
 }

@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/rehearse.yml'
       - 'apps/compose.rehearsal.yml'
+      - 'apps/web/e2e/compose.cjs'
       - 'apps/docker-compose.yml'
       - 'apps/*/Dockerfile'
       - 'apps/web/nginx.conf'
@@ -53,13 +54,20 @@ jobs:
       - name: Deploy candidate and import the three demo clips twice
         run: |
           docker compose up --no-build -d --wait --wait-timeout 210
-          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8088/ > /dev/null
+          curl --retry 8 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:8088/ > /dev/null
           node scripts/seed-demo.mjs
           node scripts/seed-demo.mjs
           node scripts/seed-demo.mjs --check
+      - name: Verify browser against Nginx, API and Worker
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node apps/web/e2e/compose.cjs
       - name: Check metrics from both Go processes and dashboard queries
         run: |
-          curl --retry 8 --retry-connrefused -fsS http://127.0.0.1:3000/api/health
+          # An open port does not imply Grafana has completed migrations and provisioning.
+          curl --retry 18 --retry-delay 3 --retry-all-errors --max-time 4 -fsS http://127.0.0.1:3000/api/health | jq -e '.database == "ok"'
+          curl --retry 18 --retry-delay 3 --retry-all-errors --max-time 4 -fsS -u admin:pulsefeed \
+            http://127.0.0.1:3000/api/dashboards/uid/pulsefeed-overview | jq -e '.dashboard.panels | length > 0'
           for i in {1..20}; do
             if curl -fsSG http://127.0.0.1:19090/api/v1/query \
               --data-urlencode 'query=rate(go_sql_wait_count_total{db_name="pulsefeed"}[5m])' \
@@ -73,12 +81,13 @@ jobs:
       - name: Revert all application containers and verify the same media
         run: |
           export REVISION="$PREVIOUS"
-          docker compose up --no-build --no-deps -d --wait --wait-timeout 150 api worker web
+          docker compose up --no-build --no-deps -d --wait --wait-timeout 150 api
+          docker compose up --no-build --no-deps -d --wait --wait-timeout 150 worker web
           for service in api worker web; do
             actual=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(docker compose ps -q "$service")")
             test "$actual" = "$PREVIOUS"
           done
-          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:8088/ > /dev/null
+          curl --retry 8 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:8088/ > /dev/null
           node scripts/seed-demo.mjs --check
       - name: Report service state
         if: failure()
