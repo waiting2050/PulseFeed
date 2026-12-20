@@ -344,3 +344,69 @@ func TestActionOrderWorkerReplay(t *testing.T) {
 		t.Fatalf("row=%+v err=%v", row, err)
 	}
 }
+
+// Two consumers receive overlapping copies of alternating actions.
+// Start each round together and only assert after both consumers finish.
+func TestActionConcurrentDelayedReplay(t *testing.T) {
+	id := seedActionClip(t, 9923, "delayed replay")
+	repo := infraaction.New(testDB)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	const users = 8
+	for round := int64(1); round <= 8; round++ {
+		version := round * 2
+		var want int64
+		var batch [][]byte
+		for user := int64(1); user <= users; user++ {
+			active := (round+user)%3 == 0
+			if active {
+				want++
+			}
+			for _, kind := range []dominteraction.ActionType{dominteraction.ActionLike, dominteraction.ActionSave} {
+				event := func(v int64, on bool) []byte {
+					data, err := json.Marshal(appaction.ActionChanged{UserID: user, ClipID: id, ActionType: kind, Version: v, Active: on, OccurredAt: time.Unix(v, 0)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return data
+				}
+				latest := event(version, active)
+				batch = append(batch, latest, event(version-1, !active), latest)
+			}
+		}
+		start := make(chan struct{})
+		done := make(chan []error, 2)
+		for i := 0; i < 2; i++ {
+			go func() { w := appaction.NewActionWorker(repo); <-start; done <- w.HandleBatch(ctx, batch) }()
+		}
+		close(start)
+		for i := 0; i < 2; i++ {
+			errs := <-done
+			if len(errs) != len(batch) {
+				t.Errorf("unexpected batch length %d", len(errs))
+			}
+			for _, err := range errs {
+				if err != nil {
+					t.Error(err)
+					break
+				}
+			}
+		}
+		if t.Failed() {
+			return
+		}
+		likes, saves := readClipStats(t, id)
+		if likes != want || saves != want {
+			t.Fatalf("round=%d got %d/%d want %d", round, likes, saves, want)
+		}
+		var rows []infraaction.ActionModel
+		if err := testDB.Where("clip_id=?", id).Find(&rows).Error; err != nil || len(rows) != users*2 {
+			t.Fatalf("rows=%d err=%v", len(rows), err)
+		}
+		for _, row := range rows {
+			if row.Version != version || (row.Status == dominteraction.StatusActive) != ((row.UserID+round)%3 == 0) {
+				t.Fatalf("round=%d row=%+v", round, row)
+			}
+		}
+	}
+}

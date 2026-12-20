@@ -56,8 +56,8 @@ const (
 	// actionSeedAttempts 是计数基线种子化时 WATCH 快照冲突的最大重试次数。
 	actionSeedAttempts = 3
 
-	// actionCountTTL 是互动计数基线键与分片键的有效期：24 小时后按 pf_clip_stats 重新种子化，
-	// 避免长期偏移与冷数据常驻；写入时基线随分片一起续期。
+	// actionCountTTL 是互动计数基线键与分片键的有效期：写入会续期，
+	// 基线缺失时用数据库统计减去仍存在的分片增量，避免重复计数。
 	actionCountTTL = 24 * time.Hour
 
 	// actionBaseFieldLike / actionBaseFieldSave 是计数基线 hash 的两个字段。
@@ -102,7 +102,6 @@ var ErrFeedBoxUnavailable = errors.New("关注流缓存不可用")
 // ErrHotWindowUnavailable 表示 Redis 未启用，hot 场景应回源 DB。
 var ErrHotWindowUnavailable = errors.New("热度窗口缓存不可用")
 
-// FeedCache 是 Feed 三级缓存的 Redis 实现；client 为 nil 表示缓存禁用。
 const actionStateTTL = 7 * 24 * time.Hour
 
 type ActionReader interface {
@@ -113,6 +112,7 @@ func WithActionReader(r ActionReader) FeedCacheOption {
 	return func(c *FeedCache) { c.actionReader = r }
 }
 
+// FeedCache 是 Feed 三级缓存的 Redis 实现；client 为 nil 表示缓存禁用。
 type FeedCache struct {
 	actionReader ActionReader
 	client       *redis.Client
@@ -515,7 +515,7 @@ func (c *FeedCache) SetActionState(ctx context.Context, userID, clipID int64, ac
 					} else {
 						pipe.DecrBy(ctx, countKey, -delta)
 					}
-					// 写入即续期分片增量，与基线一起在 24 小时后重新种子化。
+					// 仅续期本次发生变化的分片，其他分片可独立过期。
 					pipe.Expire(ctx, countKey, actionCountTTL)
 				}
 				// 任何状态写入都续期基线，避免 base 先于分片过期后读数只覆盖老快照。

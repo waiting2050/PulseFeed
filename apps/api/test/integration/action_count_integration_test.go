@@ -2,7 +2,7 @@
 
 // action_count_integration_test.go 用真实 MySQL + Redis 复现「分片计数永远从 0 累加」的原始缺陷：
 // DB 里 like_count=100、Redis 为空时点赞，接口返回值与 DB 都必须是 101；
-// 再次清空 Redis（模拟重启/缓存丢失）后继续点赞，计数仍从 DB 基线出发保持对齐。
+// 再次清空本用例缓存（模拟重启/缓存丢失）后继续点赞，计数仍从 DB 基线出发保持对齐。
 // 依赖 setup_integration_test.go 的独立 schema 与 Redis DB 15。
 package integration
 
@@ -18,8 +18,6 @@ import (
 	infraclip "pulsefeed/internal/infra/persistence/clip"
 	infrafeed "pulsefeed/internal/infra/persistence/feed"
 	infraaction "pulsefeed/internal/infra/persistence/interaction"
-
-	redis "github.com/redis/go-redis/v9"
 )
 
 // syncActionPublisher 把 action_changed 事件同步交给 Worker 处理，
@@ -40,19 +38,7 @@ func (p syncActionPublisher) PublishActionChanged(ctx context.Context, event app
 // TestActionCountSeedsFromDBStats 验证计数缓存以 pf_clip_stats 为基线，Redis 为空时不再从 0 起算。
 func TestActionCountSeedsFromDBStats(t *testing.T) {
 	ctx := context.Background()
-	client := redis.NewClient(&redis.Options{
-		Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis),
-		DB:   15,
-	})
-	defer client.Close()
-	if err := client.Ping(ctx).Err(); err != nil {
-		t.Fatalf("连接 Redis 失败: %v", err)
-	}
-	// 清空本测试库，确保 Redis 里没有任何计数键，复现「缓存为空 + DB 有历史计数」的现场。
-	if err := client.FlushDB(ctx).Err(); err != nil {
-		t.Fatalf("清空 Redis 失败: %v", err)
-	}
-
+	client, clearCache := scopedRedis(t)
 	const creatorID int64 = 9201
 	clipID := seedClip(t, creatorID, "it-action-count", time.Now(), 1)
 	if err := testDB.Create(&infraclip.ClipStatsModel{ClipID: clipID, LikeCount: 100}).Error; err != nil {
@@ -90,19 +76,17 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 		t.Fatalf("第一次点赞后 DB like_count=%d，期望 101", dbLike)
 	}
 
-	// 再次清空 Redis，模拟重启/缓存丢失：下一次点赞仍应得到 102，而不是从 0 重新开始。
-	if err := client.FlushDB(ctx).Err(); err != nil {
-		t.Fatalf("再次清空 Redis 失败: %v", err)
-	}
+	// 再次清空本用例缓存，模拟重启/缓存丢失：下一次点赞仍应得到 102，而不是从 0 重新开始。
+	clearCache()
 	result, err = service.Like(ctx, 9212, clipID, uniqueKey("it-action-like-2"))
 	if err != nil {
-		t.Fatalf("清空 Redis 后点赞失败: %v", err)
+		t.Fatalf("清空本用例缓存 后点赞失败: %v", err)
 	}
 	if result.LikeCount != 102 {
-		t.Fatalf("清空 Redis 后 LikeCount=%d，期望 102（应重新以 DB 基线种子化）", result.LikeCount)
+		t.Fatalf("清空本用例缓存 后 LikeCount=%d，期望 102（应重新以 DB 基线种子化）", result.LikeCount)
 	}
 	if dbLike := readDBLikeCount(); dbLike != 102 {
-		t.Fatalf("清空 Redis 后 DB like_count=%d，期望 102", dbLike)
+		t.Fatalf("清空本用例缓存 后 DB like_count=%d，期望 102", dbLike)
 	}
 
 	// Expire only this user's keys, keeping the count baseline and shards intact.
@@ -118,7 +102,7 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 			}
 		}
 	}
-	// 9211 was cleared by FlushDB. Its prior like must not increment again.
+	// 9211 was cleared with the test namespace. Its prior like must not increment again.
 	for round := 0; round < 5; round++ {
 		ch := make(chan error, 16)
 		for i := 0; i < 16; i++ {
@@ -144,5 +128,32 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 	if err != nil || result.LikeCount != 101 || readDBLikeCount() != 101 {
 		t.Fatalf("restored unlike: %+v %v", result, err)
 	}
-	t.Logf("计数单一真相验收通过：DB 基线 100 → 点赞 101 → 清空 Redis → 点赞 102，接口与 DB 始终一致")
+	// Repeat with an independent SAVE watermark and a cold state cache.
+	key = fmt.Sprintf("pf:v1:action:state:%d:9211:SAVE", clipID)
+	for _, active := range []bool{true, true, false, false, true} {
+		op := service.Save
+		want := int64(1)
+		if !active {
+			op = service.Unsave
+			want = 0
+		}
+		out, e := op(ctx, 9211, clipID, uniqueKey("save-restore"))
+		if e != nil || out.SaveCount != want {
+			t.Fatalf("save active=%v: %+v %v", active, out, e)
+		}
+		likes, saves := readClipStats(t, clipID)
+		if likes != 101 || saves != want {
+			t.Fatalf("unexpected counters: %d %d", likes, saves)
+		}
+		var row infraaction.ActionModel
+		if e := testDB.Where("clip_id=? AND user_id=? AND action_type=?", clipID, 9211, "SAVE").Take(&row).Error; e != nil {
+			t.Fatal(e)
+		}
+		v, e := client.Get(ctx, key+":version").Int64()
+		if e != nil || v <= 0 || row.Version != v {
+			t.Fatalf("version cache=%d db=%d err=%v", v, row.Version, e)
+		}
+		expire()
+	}
+	t.Logf("计数单一真相验收通过：DB 基线 100 → 点赞 101 → 清空本用例缓存 → 点赞 102，接口与 DB 始终一致")
 }

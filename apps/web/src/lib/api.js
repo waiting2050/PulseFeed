@@ -10,6 +10,7 @@ const FILE_KIND = 'video'
 // 429 退避重试的固定间隔；只重试一次，避免限流时形成自激。
 const RATE_LIMIT_BACKOFF_MS = 1000
 
+let sessionEpoch = 0
 let accessToken = ''
 let refreshing = null // 模块级单飞 Promise：并发 401 只发起一次刷新
 let pending = [] // 刷新期间挂起的可重放请求
@@ -61,8 +62,22 @@ function applyPair(data) {
   emitSession(access)
 }
 
+// A login, logout or cross-tab replacement invalidates the previous queue.
+// Refreshing our own token pair keeps the same epoch.
+function invalidateQueue() {
+  const error = new ApiError('登录状态已变化，请重试', 40103)
+  sessionEpoch++
+  refreshing = null
+  for (const item of pending.splice(0)) item.reject(error)
+}
+
+function checkEpoch(epoch) {
+  if (epoch !== sessionEpoch) throw new ApiError('登录状态已变化，请重试', 40103)
+}
+
 // clearSession 清空两个令牌并通知订阅者；刷新失败与主动登出共用。
 export function clearSession() {
+  invalidateQueue()
   clearAllFeedProgress()
   localStorage.removeItem(ACCESS_KEY)
   localStorage.removeItem(REFRESH_KEY)
@@ -158,8 +173,10 @@ async function send(path, opts = {}, token = accessToken) {
 // upload 不进入重放队列：已经收到 401 的上传按失败抛给页面；
 // 若刷新正在进行，则等刷新结束后用新 access token 发送一次（属于首次发送，不是重放）。
 async function upload(path, formData) {
+  const epoch = sessionEpoch
   if (refreshing) {
     await refreshing.catch(() => {})
+    checkEpoch(epoch)
   }
   const headers = { 'Idempotency-Key': newIdempotencyKey() }
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
@@ -170,7 +187,9 @@ async function upload(path, formData) {
   } catch {
     throw new ApiError('网络异常，上传失败，请重试')
   }
-  return readEnvelope(response)
+  const result = await readEnvelope(response)
+  checkEpoch(epoch)
+  return result
 }
 
 // uploadSingle 是单请求通道：一次 FormData 提交 file + kind，短视频/封面/头像沿用。
@@ -286,15 +305,19 @@ async function sendPartRequest(path, blob, signal) {
 
 // putPartWithRetry 单分片最多 3 次尝试，退避 400ms / 1200ms；401 等刷新后重发一次。
 async function putPartWithRetry(uploadId, partNumber, blob, signal) {
+  const epoch = sessionEpoch
   const path = `/uploads/multipart/${uploadId}/parts/${partNumber}`
   for (let attempt = 0; ; attempt += 1) {
     try {
       if (refreshing) await refreshing.catch(() => {})
+      checkEpoch(epoch)
       try {
         return await sendPartRequest(path, blob, signal)
       } catch (err) {
         if (!isAuthError(err)) throw err
+        checkEpoch(epoch)
         await ensureRefresh().catch(() => {})
+        checkEpoch(epoch)
         return await sendPartRequest(path, blob, signal)
       }
     } catch (err) {
@@ -323,7 +346,9 @@ async function uploadMissingParts(state, storageKey, { file, onProgress, signal 
     if (uploaded.has(number)) continue
     const start = (number - 1) * chunkSize
     const end = Math.min(start + chunkSize, total)
+    const epoch = sessionEpoch
     const part = await putPartWithRetry(uploadId, number, file.slice(start, end), signal)
+    checkEpoch(epoch)
     uploaded.add(number)
     // 必须用每个分片的实际 size_bytes：末片通常不足 chunkSize。
     loaded += Number(part && part.size) || 0
@@ -461,20 +486,25 @@ async function request(path, opts = {}) {
   if (opts.skipAuth) return send(path, opts, '')
   if (!accessToken) return send(path, opts, '') // 未登录：不带 token，也不刷新
 
+  const epoch = sessionEpoch
   const method = opts.method || 'GET'
 
   if (refreshing) {
     if (opts.ephemeral) return send(path, opts, accessToken) // 即发即忘：不等待、不排队
     if (!isReplayable(method, path)) {
-      await refreshing // 刷新失败则后续 send 会以未登录身份失败
+      await refreshing
+      checkEpoch(epoch)
       return send(path, opts, accessToken)
     }
     return enqueue(path, opts)
   }
 
   try {
-    return await send(path, opts, accessToken)
+    const data = await send(path, opts, accessToken)
+    checkEpoch(epoch)
+    return data
   } catch (err) {
+    checkEpoch(epoch)
     if (!isAuthError(err)) throw err
     if (opts.ephemeral) throw err // 即发即忘：直接丢弃
     if (!getRefreshToken()) {
@@ -498,7 +528,7 @@ function enqueue(path, opts) {
 }
 
 // performRefresh 调用刷新接口；429 时保留令牌、退避 1 秒重试一次。
-async function performRefresh() {
+async function performRefresh(epoch) {
   const refreshToken = getRefreshToken()
   if (!refreshToken) throw new ApiError('登录状态已失效，请重新登录', 40103)
   const body = { refresh_token: refreshToken }
@@ -507,6 +537,7 @@ async function performRefresh() {
   } catch (err) {
     if (err instanceof ApiError && err.code === 429) {
       await new Promise((resolve) => setTimeout(resolve, RATE_LIMIT_BACKOFF_MS))
+      checkEpoch(epoch)
       return send('/sessions/refresh', { method: 'POST', body: { refresh_token: getRefreshToken() } }, '')
     }
     throw err
@@ -515,31 +546,37 @@ async function performRefresh() {
 
 function ensureRefresh() {
   if (refreshing) return refreshing
-  refreshing = refreshAndReplay()
+  refreshing = refreshAndReplay(sessionEpoch)
   return refreshing
 }
 
-async function refreshAndReplay() {
+async function refreshAndReplay(epoch) {
   try {
-    applyPair(await performRefresh())
+    const pair = await performRefresh(epoch)
+    checkEpoch(epoch)
+    applyPair(pair)
     // New requests can arrive during each send. Drain the live queue and
     // clear refreshing in the same turn as the final empty check.
-    while (pending.length) {
+    while (epoch === sessionEpoch && pending.length) {
       const item = pending.shift()
       try {
-        item.resolve(await send(item.path, item.opts, accessToken))
+        const data = await send(item.path, item.opts, accessToken)
+        checkEpoch(epoch)
+        item.resolve(data)
       } catch (err) {
         item.reject(err)
         if (isAuthError(err)) throw err
       }
     }
   } catch (err) {
-    const limited = err instanceof ApiError && err.code === 429
-    if (!limited) clearSession()
+    if (epoch !== sessionEpoch) return
     for (const item of pending.splice(0)) item.reject(err)
-    if (!limited) forceLogin()
+    if (!(err instanceof ApiError && err.code === 429)) {
+      clearSession()
+      forceLogin()
+    }
   } finally {
-    refreshing = null
+    if (epoch === sessionEpoch) refreshing = null
   }
 }
 
@@ -567,6 +604,7 @@ export const api = {
       body: { account, password },
       skipAuth: true,
     })
+    invalidateQueue()
     clearAllFeedProgress()
     applyPair(data)
     return data
@@ -684,9 +722,12 @@ export const api = {
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     if (event.key === ACCESS_KEY) {
-      emitSession(event.newValue || '')
+      const current = localStorage.getItem(ACCESS_KEY) || ''
+      if (current === accessToken) return
+      invalidateQueue()
+      emitSession(current)
     }
-    if (event.key === REFRESH_KEY && !event.newValue) {
+    if (event.key === REFRESH_KEY && !event.newValue && !getRefreshToken()) {
       clearSession()
       forceLogin()
     }

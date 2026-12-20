@@ -44,7 +44,7 @@ func newITRedis(t *testing.T) *redis.Client {
 	t.Helper()
 	client := redis.NewClient(&redis.Options{
 		Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis),
-		DB:   15,
+		DB:   integrationRedisDB,
 	})
 	t.Cleanup(func() { _ = client.Close() })
 	return client

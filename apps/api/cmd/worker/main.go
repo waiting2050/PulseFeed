@@ -72,6 +72,7 @@ func main() {
 
 	// 指标注册表与 API 进程隔离；监听地址可由 -metrics-addr 覆盖（Windows 端口保留段场景）。
 	workerMetrics := inframetrics.New("worker")
+	workerMetrics.RegisterDB(db)
 
 	// 发布扇出与互动热度共用同一个 Redis 缓存实现。
 	redisClient := infracache.New(cfg.Redis)

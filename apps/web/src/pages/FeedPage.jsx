@@ -4,6 +4,7 @@
 // 从详情返回时优先恢复，不再重复请求第一页；游标被服务端判无效时清掉坏数据回到首屏。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useMatch, useNavigate } from 'react-router-dom'
+import { nextFeedPage } from '../lib/nextFeedPage.js'
 import Icon from '../components/Icon.jsx'
 import SceneTabs from '../components/SceneTabs.jsx'
 import ClipCard from '../components/ClipCard.jsx'
@@ -280,20 +281,10 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     setActionError('')
     const requestId = newClientId('feed')
     try {
-      const next = await api.feed({ scene, cursor, limit: PAGE_SIZE })
-      // 切场景后返回的续页结果不属于当前列表，直接丢弃。
-      if (sceneRef.current !== scene || firstSeqRef.current !== seq) return
-      setItems((prev) => {
-        const seen = new Set(prev.map((item) => item.clip_id))
-        const merged = [...prev]
-        for (const item of next.items || []) {
-          if (!seen.has(item.clip_id)) {
-            seen.add(item.clip_id)
-            merged.push({ ...item, request_id: requestId })
-          }
-        }
-        return merged
-      })
+      const current = () => sceneRef.current === scene && firstSeqRef.current === seq
+      const next = await nextFeedPage({ scene, cursor, items, limit: PAGE_SIZE, fetchPage: api.feed, current })
+      if (!next || !current()) return
+      setItems(prev => prev.concat(next.items.map(item => ({ ...item, request_id: requestId }))))
       setCursor(next.next_cursor || '')
       setHasMore(Boolean(next.has_more))
     } catch (err) {

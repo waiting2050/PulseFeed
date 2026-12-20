@@ -22,9 +22,9 @@ func TestLatestPaginationCursorBoundary(t *testing.T) {
 	ctx := context.Background()
 	// latest 是全站共享流：用未来时间基准把本用例的 7 条放到最前面，
 	// 避免其他用例残留的 clip 干扰页数与顺序断言。
-	base := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+	base := time.Now().Add(24 * time.Hour).Truncate(time.Minute).Add(30 * time.Second)
 	offsets := []time.Duration{
-		0, 30 * time.Second, 1 * time.Minute, 90 * time.Second,
+		0, 30 * time.Second, 1 * time.Minute, 2 * time.Minute,
 		2 * time.Minute, 150 * time.Second, 3 * time.Minute,
 	}
 
@@ -69,6 +69,11 @@ func TestLatestPaginationCursorBoundary(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("第 %d 页读取失败: %v", page, err)
+		}
+		if page == 1 {
+			// Same timestamp as the cursor but a higher ID, plus a new head.
+			seedClip(t, 9002, "late-tie", base.Add(2*time.Minute), 1)
+			seedClip(t, 9002, "late-head", base.Add(5*time.Minute), 1)
 		}
 		pageSizes = append(pageSizes, len(result.Items))
 

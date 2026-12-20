@@ -991,6 +991,177 @@
       "title": "所选时间内已消费的播放事件（估算）",
       "type": "stat",
       "description": "播放统计由 API 在事务中更新，Worker 只排空队列。消费次数不代表有效播放量。"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulsefeed-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 12,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "unit": "percentunit",
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 8,
+        "h": 8
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulsefeed-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "go_sql_in_use_connections{db_name=\"pulsefeed\"} / (go_sql_max_open_connections{db_name=\"pulsefeed\"} > 0)",
+          "legendFormat": "{{component}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "MySQL · 连接池占用率",
+      "type": "timeseries",
+      "description": "未设置连接上限时无比例。"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulsefeed-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 12,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "unit": "ops",
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 48,
+        "w": 8,
+        "h": 8
+      },
+      "id": 18,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulsefeed-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(go_sql_wait_count_total{db_name=\"pulsefeed\"}[5m])",
+          "legendFormat": "{{component}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "MySQL · 每秒等待连接次数",
+      "type": "timeseries",
+      "description": "累计等待次数的五分钟速率，包括超时。"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "pulsefeed-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 12,
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "showPoints": "never"
+          },
+          "unit": "s",
+          "noValue": "—"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 48,
+        "w": 8,
+        "h": 8
+      },
+      "id": 19,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "pulsefeed-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(go_sql_wait_duration_seconds_total{db_name=\"pulsefeed\"}[5m]) / (rate(go_sql_wait_count_total{db_name=\"pulsefeed\"}[5m]) > 0)",
+          "legendFormat": "{{component}} · {{instance}}",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "MySQL · 每次等待平均时长",
+      "type": "timeseries",
+      "description": "五分钟内没有等待时留空。等待连接的耗时不含 SQL 执行时间。"
     }
   ],
   "refresh": "10s",

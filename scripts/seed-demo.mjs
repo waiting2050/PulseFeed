@@ -3,9 +3,12 @@ import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 
-const port = process.argv[2] ?? '8090'
-if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || process.argv.length > 3) {
-  throw new Error('Usage: node scripts/seed-demo.mjs [port]')
+const args = process.argv.slice(2)
+const checkOnly = args.at(-1) === '--check'
+if (checkOnly) args.pop()
+const port = args[0] ?? '8090'
+if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535 || args.length > 1) {
+  throw new Error('Usage: node scripts/seed-demo.mjs [port] [--check]')
 }
 const base = 'http://127.0.0.1:' + Number(port)
 const file = new URL('../.pulsefeed-demo-' + Number(port) + '.json', import.meta.url)
@@ -14,7 +17,7 @@ const clips = [
   ['moon', '月光下的星湖', '等一颗星落在水里'],
   ['dusk', '暮色与远山', '日落前的四秒钟'],
 ]
-const assets = clips.map(([name]) => ['mp4','jpg'].map(ext =>
+const assets = () => clips.map(([name]) => ['mp4','jpg'].map(ext =>
   readFileSync(new URL('./demo/' + name + '.' + ext, import.meta.url))))
 const state = existsSync(file) ? JSON.parse(readFileSync(file)) : {
   id: randomBytes(5).toString('hex'),
@@ -74,14 +77,49 @@ async function upload(token, name, kind, bytes) {
   })
 }
 
+// A local receipt may outlive the database or the upload volume.
+// Validate it without logging in, writing rows or following external URLs.
+async function checkClips() {
+  if (!state.complete) throw new Error('当前端口没有完整的导入记录，请先运行导入命令。')
+  for (const [name, title] of clips) {
+    const id = state.done[name]
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error(title + ' 的作品 ID 无效')
+    const clip = await call('/api/clips/' + id)
+    if (clip.clip_id !== id || clip.title !== title) throw new Error(title + ' 的导入记录与当前数据库不符')
+    for (const kind of ['video', 'cover']) {
+      const path = clip[kind + '_url']
+      if (!path || path !== state.done[name + kind]) throw new Error(title + ' 的素材路径与导入记录不符')
+      const url = new URL(path, base)
+      if (url.origin !== base || !url.pathname.startsWith('/uploads/')) throw new Error('仅检查本地上传目录')
+      const response = await fetch(url, {
+        headers: { Range: 'bytes=0-0' }, redirect: 'error', signal: AbortSignal.timeout(5000),
+      })
+      const reader = response.body?.getReader()
+      try {
+        const mime = kind === 'video' ? 'video/' : 'image/'
+        if (!response.ok || !response.headers.get('content-type')?.startsWith(mime) ||
+            !(await reader?.read())?.value?.length) {
+          throw new Error(title + ' 的' + kind + '不可读取，HTTP ' + response.status)
+        }
+      } finally {
+        await reader?.cancel()
+      }
+    }
+    console.log('已核对作品与素材', title)
+  }
+}
+
 async function main() {
   if ((await call('/health')).status !== 'ok') throw new Error('API not ready')
+  if (checkOnly) return checkClips()
   if (state.complete) {
+    await checkClips()
     const { id } = state
     console.log('此端口已导入。观众账号', 'pfr' + id, '作者账号', 'pfa' + id, 'pfb' + id)
     console.log('本地演示密码见', fileURLToPath(file), '中的 password 字段，请勿分享该文件。')
     return
   }
+  const files = assets()
   save()
   const reader = await login('r', '沿岸旅人')
   const authors = [await login('a', '山谷放映室'), await login('b', '星夜观察员')]
@@ -92,8 +130,8 @@ async function main() {
   for (const [i, [name, title, description]] of clips.entries()) {
     const { token } = authors[i % 2]
     const id = await once(name, async () => {
-      const video_url = await upload(token, name, 'video', assets[i][0])
-      const cover_url = await upload(token, name, 'cover', assets[i][1])
+      const video_url = await upload(token, name, 'video', files[i][0])
+      const cover_url = await upload(token, name, 'cover', files[i][1])
       const { clip_id } = await call('/api/clips', token, 'POST',
         { title, description, video_url, cover_url, duration_ms: 4000 }, name)
       if (!clip_id) throw new Error('Missing clip ID')

@@ -79,6 +79,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 可观测性：API 进程独立指标注册表，HTTP 中间件与应用服务共用同一实例。
 	// 中间件必须在路由注册前启用，Gin 的 Use 不会回溯作用于已注册路由。
 	apiMetrics := inframetrics.New("api")
+	apiMetrics.RegisterDB(db)
 	engine.Use(observeHTTP(apiMetrics))
 	// 半成品上传目录位于静态根目录之下，必须在 engine.Static 之前注册全局拦截，
 	// 否则 Gin 的 Use 不会回溯作用于已注册的静态路由。

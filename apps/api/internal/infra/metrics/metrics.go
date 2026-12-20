@@ -3,11 +3,13 @@
 package inframetrics
 
 import (
+	"database/sql"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -310,4 +312,9 @@ func RunServer(addr string, registry *prometheus.Registry) error {
 	mux.Handle("/metrics", promhttp.HandlerFor(registry, promhttp.HandlerOpts{}))
 	log.Printf("Worker metrics 启动，监听 %s", addr)
 	return http.ListenAndServe(addr, mux)
+}
+
+// RegisterDB exposes pool counters without querying MySQL or exposing its DSN.
+func (m *Metrics) RegisterDB(db *sql.DB) {
+	m.registry.MustRegister(collectors.NewDBStatsCollector(db, "pulsefeed"))
 }
