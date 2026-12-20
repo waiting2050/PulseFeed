@@ -17,7 +17,7 @@ import Spinner from '../components/Spinner.jsx'
 import Toast from '../components/Toast.jsx'
 import useMediaPrefetch from '../hooks/useMediaPrefetch.js'
 import { ApiError, api, newClientId } from '../lib/api.js'
-import { loadFeedOffset, saveFeedOffset, clearFeedProgress, loadFeedProgress, saveFeedProgress } from '../lib/feedProgress.js'
+import { confirmFollow, subscribeFollow, loadFeedOffset, saveFeedOffset, clearFeedProgress, loadFeedProgress, saveFeedProgress } from '../lib/feedProgress.js'
 
 const SCENES = [
   { key: 'latest', label: '最新' },
@@ -112,6 +112,8 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const [actionError, setActionError] = useState('')
   const [deepItem, setDeepItem] = useState(null)
   const [deepError, setDeepError] = useState('')
+  // Only this account's mounted feed owns drafts. Never persist private text to storage.
+  const [drafts] = useState(() => new Map())
   const [playingId, setPlayingId] = useState(null)
   // 每次 Feed 请求生成一个 request_id，同批返回的卡片共用，供展示/播放事件按批关联。
   const requestIdRef = useRef(newClientId('feed'))
@@ -250,21 +252,28 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     setDeepItem((prev) => apply(prev))
   }, [])
 
+  useEffect(() => subscribeFollow((owner, id, following) => {
+    if (owner !== feedOwner) return
+    patchCreator(id, following)
+    if (sceneRef.current === 'following') loadFirstPage('following')
+  }), [feedOwner, loadFirstPage, patchCreator])
+
+  const pendingFollows = useRef(new Set())
   async function toggleFollow(item) {
     const creator = item.creator
     if (!creator || !creator.user_id) return
     if (creator.user_id === Number(me && me.user_id)) return
     const next = !creator.following
-    patchCreator(creator.user_id, next)
+    if (pendingFollows.current.has(creator.user_id)) return
+    pendingFollows.current.add(creator.user_id)
     setActionError('')
     try {
       const data = await api.follow(creator.user_id, next)
-      patchCreator(creator.user_id, data.following)
-      // 关注流的可见性由关注关系驱动：关系变化后重新拉取首页，避免缓存里的旧集合。
-      if (sceneRef.current === 'following') loadFirstPage('following')
+      confirmFollow(feedOwner, creator.user_id, data.following)
     } catch (err) {
-      patchCreator(creator.user_id, creator.following)
       setActionError(err.message)
+    } finally {
+      pendingFollows.current.delete(creator.user_id)
     }
   }
 
@@ -458,6 +467,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
       {activeItem ? (
         <DetailSheet
           key={activeItem.clip_id}
+          drafts={drafts}
           item={activeItem}
           index={activeIndex}
           total={items.length}

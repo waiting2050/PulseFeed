@@ -126,3 +126,7 @@
   .pf-card[data-spotlight] .pf-act svg { width: 20px; height: 20px; }
   .pf-feed-page .pf-card[data-spotlight] .pf-actions { max-width: 150px; }
 }
+
+.pf-comment-more { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 8px 0; }
+.pf-comment-more [role=alert] { color: #ff93a9; font-size: 13px; }
+.pf-comment-more .pf-comment-action { min-height: 38px; padding: 0 16px; background: var(--surface-3); border-radius: 20px; }

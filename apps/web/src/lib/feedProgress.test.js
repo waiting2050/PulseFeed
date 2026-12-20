@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import {
+  confirmFollow, subscribeFollow,
   loadFeedOffset, saveFeedOffset,
   clearAllFeedProgress,
   clearFeedProgress,
@@ -88,4 +89,24 @@ test('scroll offsets are scoped, validated and cleared with the timeline', () =>
   saveFeedOffset('42', 'latest', 400)
   clearAllFeedProgress()
   assert.equal(loadFeedOffset('42', 'latest'), 0)
+})
+
+test('follow confirmation invalidates only this viewer’s Following and patches cached authors', () => {
+  const page = { ...progress, items: [{ clip_id: 7, creator: { user_id: 82, following: true } }] }
+  for (const owner of ['11', '42']) {
+    saveFeedProgress(owner, 'latest', page)
+    saveFeedProgress(owner, 'following', page)
+    saveFeedOffset(owner, 'latest', 225)
+  }
+  const calls = []
+  const stop = subscribeFollow((...args) => calls.push(args))
+  confirmFollow('42', 82, false)
+  stop()
+  confirmFollow('42', 81, true)
+  assert.deepEqual(calls, [['42', 82, false]])
+  assert.equal(loadFeedProgress('42', 'following'), null)
+  assert.equal(loadFeedProgress('42', 'latest').items[0].creator.following, false)
+  assert.equal(loadFeedOffset('42', 'latest'), 225)
+  assert.deepEqual(loadFeedProgress('11', 'latest'), page)
+  assert.deepEqual(loadFeedProgress('11', 'following'), page)
 })

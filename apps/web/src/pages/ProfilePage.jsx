@@ -9,6 +9,7 @@ import ErrorBanner from '../components/ErrorBanner.jsx'
 import Spinner from '../components/Spinner.jsx'
 import useApi from '../hooks/useApi.js'
 import { formatDuration, formatTime } from '../lib/format.js'
+import { confirmFollow } from '../lib/feedProgress.js'
 import { api } from '../lib/api.js'
 
 const CLIP_LIMIT = 12
@@ -305,7 +306,7 @@ function RelationListModal({ userId, kind, onOpenUser, onClose }) {
   )
 }
 
-export default function ProfilePage({ me, onMeChange }) {
+export default function ProfilePage({ feedOwner, me, onMeChange }) {
   const navigate = useNavigate()
   const params = useParams()
   const routeRaw = params.userId
@@ -403,6 +404,7 @@ export default function ProfilePage({ me, onMeChange }) {
     })
     try {
       const data = await api.follow(targetId, next)
+      confirmFollow(feedOwner, targetId, data.following)
       stats.setData((prev) => ({
         ...prev,
         following: data.following,

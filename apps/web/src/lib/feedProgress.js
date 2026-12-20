@@ -147,6 +147,30 @@ export function saveFeedProgress(owner, scene, { items, cursor, hasMore }) {
       }),
     )
   } catch {
-    // 存储不可写或超配额：保持内存态可用，下次进入按首屏处理。
+    // 配额不足时不能继续恢复旧快照。
+    clearFeedProgress(owner, scene)
   }
+}
+
+// 关注流的成员发生变化时必须重新取页。其他频道保留位置，只同步作者按钮。
+const followListeners = new Set()
+export function subscribeFollow(listener) {
+  followListeners.add(listener)
+  return () => followListeners.delete(listener)
+}
+
+export function confirmFollow(owner, creatorId, following) {
+  clearFeedProgress(owner, 'following')
+  for (const scene of ['latest', 'hot', 'for-you']) {
+    const page = loadFeedProgress(owner, scene)
+    if (!page) continue
+    let changed = false
+    const items = page.items.map(item => {
+      if (item.creator?.user_id !== creatorId || item.creator.following === following) return item
+      changed = true
+      return { ...item, creator: { ...item.creator, following } }
+    })
+    if (changed) saveFeedProgress(owner, scene, { ...page, items })
+  }
+  for (const listener of followListeners) listener(owner, creatorId, following)
 }

@@ -214,8 +214,8 @@ export default function App() {
           />} />
           <Route path="/messages" element={<MessagesPage unread={unread} onUnreadChange={handleUnreadChange} />} />
           <Route path="/playback" element={<PlaybackPage />} />
-          <Route path="/me" element={<ProfilePage me={me} onMeChange={setMe} />} />
-          <Route path="/users/:userId" element={<ProfilePage me={me} onMeChange={setMe} />} />
+          <Route path="/me" element={<ProfilePage feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
+          <Route path="/users/:userId" element={<ProfilePage feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
           {/* 单条内容深链：详情弹层由 FeedPage 按 URL 渲染，列表仍留在背后作为关闭后的落点。 */}
           <Route
             path="/clip/:clipId"

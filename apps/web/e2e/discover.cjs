@@ -30,6 +30,9 @@ async function check(browser, width) {
     return route.fulfill({ path: resolve('../../scripts/demo', name) })
   })
   const writes = []
+  let commentAttempts = 0
+  let following = true
+  const comment = id => ({ id, content: '留言 ' + id, user_id: 17 })
   let retries = 0
   const longFeed = Array.from({ length: 100 }, (_, i) => ({ ...items[i % 3], clip_id: 100 + i }))
   await page.route('**/api/**', async route => {
@@ -39,6 +42,23 @@ async function check(browser, width) {
     if (path.endsWith('/unread')) data = { unread: 3 }
     if (path.endsWith('/feed')) data = { items, has_more: false }
     const params = new URL(route.request().url()).searchParams
+    if (path.endsWith('/clips/31/comments')) {
+      if (route.request().method() === 'POST') {
+        data = { ...comment(22), content: route.request().postDataJSON().content, comment_count: 22 }
+      } else if (!params.get('cursor')) {
+        data = { items: Array.from({ length: 20 }, (_, i) => comment(21 - i)), has_more: true, next_cursor: 'older' }
+      } else if (++commentAttempts === 1) {
+        return route.fulfill({ status: 503, json: { code: 503, message: '暂时不可用' } })
+      } else {
+        data = { items: [comment(2), comment(1)], has_more: true, next_cursor: 'older' }
+      }
+    }
+    if (path.endsWith('/users/10')) data = { user_id: 10, nickname: '林舟' }
+    if (path.endsWith('/users/10/relation')) data = { following, follower_count: Number(following) }
+    if (path.endsWith('/following/10')) {
+      following = route.request().method() === 'PUT'
+      data = { following, follower_count: Number(following) }
+    }
     if (path.endsWith('/feed') && params.get('scene') === 'hot') {
       if (params.get('cursor') === 'next') {
         retries++
@@ -48,7 +68,8 @@ async function check(browser, width) {
       } else data = { items: longFeed, has_more: true, next_cursor: 'next' }
     }
     if (path.endsWith('/feed') && params.get('scene') === 'following') {
-      if (params.get('cursor')) {
+      if (!following) data = { items: [], has_more: false }
+      else if (params.get('cursor')) {
         await new Promise(resolve => setTimeout(resolve, 350))
         data = { items: items.slice(1), has_more: false }
       } else data = { items: [items[0]], has_more: true, next_cursor: 'late' }
@@ -94,6 +115,20 @@ async function check(browser, width) {
   await page.waitForFunction(() => document.querySelector('.pf-card video').currentTime > 0)
   await page.locator('.pf-card-title-btn').first().click()
   await page.locator('.pf-sheet video').waitFor()
+  await page.getByText('更多评论', { exact: true }).click()
+  await page.getByText('重试加载', { exact: true }).click()
+  await page.getByText('留言 1', { exact: true }).waitFor()
+  assert.equal(await page.locator('.pf-comment-item').count(), 21)
+  assert.equal(await page.locator('.pf-comment-more').count(), 0)
+  const input = page.locator('#pf-comment-input')
+  await input.fill('下次再来')
+  await page.keyboard.press('Escape')
+  await page.locator('.pf-card-title-btn').first().click()
+  await input.waitFor()
+  assert.equal(await input.inputValue(), '下次再来')
+  await page.locator('.pf-comment-form button').click()
+  await page.getByText('下次再来', { exact: true }).waitFor()
+  assert.equal(await input.inputValue(), '')
   await page.getByRole('button', { name: '下一条', exact: true }).first().click()
   await page.waitForURL('**/clip/30?**')
   await page.keyboard.press('Escape')
@@ -131,6 +166,17 @@ async function check(browser, width) {
   await page.waitForFunction(() => document.querySelectorAll('.pf-card').length === 3)
   await page.waitForURL('**/feed?scene=following')
   assert.equal(await page.locator('.pf-sheet').count(), 0)
+  await page.locator('.pf-creator-link').first().click()
+  await page.locator('.pf-profile-actions .pf-follow-btn[aria-pressed=true]').click()
+  await page.waitForFunction(() => !sessionStorage.getItem('pulsefeed.feed.v2.900.following'))
+  assert.equal(following, false)
+  await page.goBack()
+  await page.getByText('关注流暂时为空', { exact: true }).waitFor()
+  await page.getByRole('tab', { name: '最新', exact: true }).click()
+  await page.locator('.pf-card .pf-follow-btn').first().click()
+  await page.locator('.pf-card .pf-follow-btn[aria-pressed=true]').first().waitFor()
+  assert.equal(following, true)
+  console.log('PASS comment retry, dedup, draft, profile unfollow and feed refollow at', width)
   if (width === 390 || width === 1440) {
     const submissions = []
     let uploads = 0

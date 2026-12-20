@@ -10,7 +10,7 @@ import useApi from '../hooks/useApi.js'
 import { api, newClientId } from '../lib/api.js'
 import { formatCount, formatTime } from '../lib/format.js'
 
-export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow,
+export default function DetailSheet({ item, drafts, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow,
   index = -1, total = 0, onStep, onContinue, loadingMore, pageFailed }) {
   const creator = item.creator || null
   const creatorId = (creator && creator.user_id) || item.creator_id
@@ -43,18 +43,19 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   const wheelLock = useRef(0)
   const [retryClip, setRetryClip] = useState(null)
   const [mediaError, setMediaError] = useState('')
-  const [draft, setDraft] = useState('')
+  const [savedDraft] = useState(() => drafts.get(item.clip_id))
+  const [draft, setDraft] = useState(savedDraft?.text || '')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [added, setAdded] = useState([])
-  const [replyTarget, setReplyTarget] = useState(null)
+  const [replyTarget, setReplyTarget] = useState(savedDraft?.target || null)
   const [openThread, setOpenThread] = useState(null)
   const [postedReplies, setPostedReplies] = useState({})
   const commentInputRef = useRef(null)
   // 评论幂等键按「一次提交意图」复用：内容不变的重试沿用同一个 key，成功后清空。
-  const commentKeyRef = useRef({ key: '', content: '' })
+  const commentKeyRef = useRef(savedDraft?.intent || { key: '', content: '' })
 
-  const comments = useApi(() => api.comments(item.clip_id, { limit: 20 }), [item.clip_id])
+  const comments = useCommentPages(item.clip_id)
 
   const [waiting, setWaiting] = useState(false)
   const atEnd = index === total - 1
@@ -73,7 +74,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       if (!loadingMore) onContinue()
       return
     }
-    if (!draft.trim() || window.confirm('切换作品会丢弃未发送的评论，继续吗？')) onStep(direction)
+    onStep(direction)
   }
 
   function handleShortcut(event) {
@@ -89,17 +90,11 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     }
   }
 
+  // DetailSheet is keyed by clip. Keep the target and retry key with the text.
   useEffect(() => {
-    setRetryClip(null)
-    setMediaError('')
-    setAdded([])
-    setDraft('')
-    setSubmitError('')
-    setReplyTarget(null)
-    setOpenThread(null)
-    setPostedReplies({})
-    commentKeyRef.current = { key: '', content: '' }
-  }, [item.clip_id])
+    if (!draft.trim()) drafts.delete(item.clip_id)
+    else drafts.set(item.clip_id, { text: draft, target: replyTarget, intent: commentKeyRef.current })
+  }, [drafts, item.clip_id, draft, replyTarget, submitting])
 
   // 打开时锁定页面滚动、把焦点移入弹层，Esc 关闭并把焦点还给触发元素。
   useEffect(() => {
@@ -152,7 +147,9 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       setSubmitting(true)
       setSubmitError('')
       try {
+        const intent = commentKeyRef.current
         const created = await api.createComment(item.clip_id, content, commentKeyRef.current.key, targetId)
+        if (drafts.get(item.clip_id)?.intent === intent) drafts.delete(item.clip_id)
         commentKeyRef.current = { key: '', content: '' }
         if (created.root_comment_id) {
           setPostedReplies((prev) => ({ ...prev, [created.root_comment_id]: created.id }))
@@ -169,7 +166,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
         setSubmitting(false)
       }
     },
-    [draft, submitting, item.clip_id, onCommentAdded, replyTarget],
+    [draft, submitting, item.clip_id, onCommentAdded, replyTarget, drafts],
   )
 
   const commentItems = mergeComments(added, comments.data?.items || [])
@@ -364,6 +361,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
                     ))}
                   </ul>
                 ) : null}
+                <MoreComments pages={comments} label="更多评论" />
               </div>
 
               {replyTarget ? (
@@ -438,25 +436,49 @@ function CommentBody({ comment, onReply, disabled }) {
   )
 }
 
-function CommentReplies({ clipId, rootId, onReply, disabled }) {
-  const replies = useApi(() => api.comments(clipId, { rootCommentId: rootId }), [clipId, rootId])
+function useCommentPages(clipId, rootId) {
+  const replies = useApi(() => api.comments(clipId, { limit: 20, rootCommentId: rootId }), [clipId, rootId])
+  const seenCursors = useRef(new Set())
+  const pending = useRef(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreError, setMoreError] = useState('')
 
   async function loadMore() {
-    if (loadingMore || !replies.data?.next_cursor) return
+    const cursor = replies.data?.next_cursor
+    if (pending.current || !cursor || !replies.data.has_more) return
+    pending.current = true
     setLoadingMore(true)
     setMoreError('')
     try {
-      const page = await api.comments(clipId, { rootCommentId: rootId, cursor: replies.data.next_cursor })
-      replies.setData((prev) => ({ ...page, items: mergeComments(prev.items, page.items) }))
+      const page = await api.comments(clipId, { rootCommentId: rootId, cursor, limit: 20 })
+      seenCursors.current.add(cursor)
+      const more = page.has_more && page.next_cursor && !seenCursors.current.has(page.next_cursor)
+      replies.setData(prev => ({ ...page, has_more: Boolean(more), items: mergeComments(prev.items || [], page.items || []) }))
     } catch (err) {
       setMoreError(err.message)
     } finally {
+      pending.current = false
       setLoadingMore(false)
     }
   }
 
+  return { ...replies, loadMore, loadingMore, moreError }
+}
+
+function MoreComments({ pages, label }) {
+  if (!pages.data?.has_more || !pages.data.next_cursor) return null
+  return (
+    <div className="pf-comment-more">
+      {pages.moreError && <span role="alert">{pages.moreError}</span>}
+      <button type="button" className="pf-comment-action" disabled={pages.loadingMore} onClick={pages.loadMore}>
+        {pages.loadingMore ? '加载中…' : pages.moreError ? '重试加载' : label}
+      </button>
+    </div>
+  )
+}
+
+function CommentReplies({ clipId, rootId, onReply, disabled }) {
+  const replies = useCommentPages(clipId, rootId)
   return (
     <div className="pf-comment-thread">
       {replies.loading ? <p className="pf-comment-empty" role="status">回复加载中…</p> : null}
@@ -475,12 +497,7 @@ function CommentReplies({ clipId, rootId, onReply, disabled }) {
           ))}
         </ul>
       ) : null}
-      {replies.data?.has_more ? (
-        <button type="button" className="pf-comment-action" disabled={loadingMore} onClick={loadMore}>
-          {loadingMore ? '加载中…' : '更多回复'}
-        </button>
-      ) : null}
-      {moreError ? <p className="pf-note error" role="alert">{moreError}</p> : null}
+      <MoreComments pages={replies} label="更多回复" />
     </div>
   )
 }
