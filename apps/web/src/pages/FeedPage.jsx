@@ -4,6 +4,7 @@
 // 从详情返回时优先恢复，不再重复请求第一页；游标被服务端判无效时清掉坏数据回到首屏。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useMatch, useNavigate } from 'react-router-dom'
+import { createActionQueue } from '../lib/actionQueue.js'
 import { nextFeedPage } from '../lib/nextFeedPage.js'
 import Icon from '../components/Icon.jsx'
 import SceneTabs from '../components/SceneTabs.jsx'
@@ -170,11 +171,29 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     loadFirstPage(scene)
   }, [scene, loadFirstPage])
 
+  const patchItem = useCallback((id, patch) => {
+    setItems((prev) => prev.map((item) => (item.clip_id === id ? { ...item, ...patch } : item)))
+    setDeepItem((prev) => (prev && prev.clip_id === id ? { ...prev, ...patch } : prev))
+  }, [])
+
+  // FeedPage is keyed by account. Do not let an old queue write as the next account.
+  const [actions] = useState(() => createActionQueue(
+    (kind, id, active) => api[kind](id, active),
+    patchItem,
+    setActionError,
+  ))
+  useEffect(() => () => actions.clear(), [actions])
+
   // 进度落盘：只写当前场景自己的列表，空列表不写（首屏已单独清理）。
   useEffect(() => {
     if (itemsScene !== scene || items.length === 0) return
+    if (actions.busy()) {
+      // Do not restore an optimistic count after a reload.
+      clearFeedProgress(feedOwner, scene)
+      return
+    }
     saveFeedProgress(feedOwner, scene, { items, cursor, hasMore })
-  }, [feedOwner, scene, itemsScene, items, cursor, hasMore])
+  }, [actions, feedOwner, scene, itemsScene, items, cursor, hasMore])
 
   // 首屏（含恢复出来的列表）就绪后再预热预加载队列；失败静默，场景切换或离开页面时自动取消。
   const firstPageReady = items.length > 0 && !loadingFirst && !firstError
@@ -208,11 +227,6 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
       alive = false
     }
   }, [clipId, items])
-
-  const patchItem = useCallback((id, patch) => {
-    setItems((prev) => prev.map((item) => (item.clip_id === id ? { ...item, ...patch } : item)))
-    setDeepItem((prev) => (prev && prev.clip_id === id ? { ...prev, ...patch } : prev))
-  }, [])
 
   // patchCreator 同步更新同一作者的所有卡片与详情，关注态在当前列表内立即一致。
   const patchCreator = useCallback((creatorId, following) => {
@@ -249,36 +263,14 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     [onOpenUser],
   )
 
-  async function toggleLike(item) {
-    const liked = !item.liked
-    patchItem(item.clip_id, {
-      liked,
-      like_count: Math.max(0, item.like_count + (liked ? 1 : -1)),
-    })
+  function toggleLike(item) {
     setActionError('')
-    try {
-      const data = await api.like(item.clip_id, liked)
-      patchItem(item.clip_id, { liked: data.active, like_count: data.like_count })
-    } catch (err) {
-      patchItem(item.clip_id, { liked: item.liked, like_count: item.like_count })
-      setActionError(err.message)
-    }
+    return actions.toggle(item, 'like')
   }
 
-  async function toggleSave(item) {
-    const saved = !item.saved
-    patchItem(item.clip_id, {
-      saved,
-      save_count: Math.max(0, item.save_count + (saved ? 1 : -1)),
-    })
+  function toggleSave(item) {
     setActionError('')
-    try {
-      const data = await api.save(item.clip_id, saved)
-      patchItem(item.clip_id, { saved: data.active, save_count: data.save_count })
-    } catch (err) {
-      patchItem(item.clip_id, { saved: item.saved, save_count: item.save_count })
-      setActionError(err.message)
-    }
+    return actions.toggle(item, 'save')
   }
 
   async function loadMore() {

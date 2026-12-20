@@ -58,8 +58,8 @@
 }
 .pf-feed-page .pf-card[data-spotlight] .pf-act { height: 44px; border-radius: 24px; }
 .pf-card[data-spotlight] .pf-act:not([aria-pressed=true]) { color: white; }
-.pf-card[data-spotlight] .pf-cover-badge { inset: 18px 18px auto auto; opacity: 1; }
-.pf-card[data-spotlight] .pf-card-detail { top: 16px; left: 18px; right: auto; }
+.pf-card[data-spotlight] .pf-cover-badge { inset: 18px auto auto 18px; opacity: 1; }
+.pf-card[data-spotlight] .pf-card-detail { top: 12px; right: 14px; left: auto; }
 .pf-feed-page .pf-card[data-spotlight] .pf-player:not(:fullscreen) .pf-player-center {
   display: flex; align-items: center; justify-content: center; gap: 5px;
   inset: auto auto var(--inset) var(--inset); transform: none;
@@ -102,6 +102,19 @@
   .pf-card[data-spotlight] .pf-act[data-kind=play] { display: none; }
   .pf-card[data-spotlight] .pf-act { gap: 3px; }
 }
-@media (max-width: 365px) {
+
+/* Demo / short feeds: a pair of clips fills the remaining row. */
+@media (min-width: 761px) {
+  .pf-feed-page .pf-grid:has(> [data-wide]):has(> .pf-card:nth-child(3):last-child) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pf-card[data-spotlight] .pf-player-video, .pf-card[data-spotlight] .pf-cover > img {
+    object-position: 50% 23%;
+  }
+}
+.pf-card[data-spotlight] .pf-creator-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 420px) {
   .pf-card[data-spotlight] .pf-act-count { display: none; }
+  .pf-card[data-spotlight] .pf-act svg { width: 20px; height: 20px; }
+  .pf-feed-page .pf-card[data-spotlight] .pf-actions { max-width: 150px; }
 }

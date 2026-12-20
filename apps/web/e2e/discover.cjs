@@ -40,6 +40,7 @@ async function check(browser, width) {
       const kind = path.split('/').pop()
       const active = route.request().method() === 'PUT'
       writes.push([kind, active])
+      if (active) await new Promise(resolve => setTimeout(resolve, 400))
       data = { active, [kind + '_count']: (kind === 'like' ? 27 : 8) + Number(active) }
     }
     await route.fulfill({ json: { code: 0, data } })
@@ -56,6 +57,7 @@ async function check(browser, width) {
   const like = lead.locator('[data-kind=like]')
   await like.click({ trial: true })
   await page.mouse.move(0, 0)
+  await page.waitForTimeout(250) // Let hover overlays fade before taking the preview.
   const shot = await page.screenshot({ path: 'previews/feed-' + width + '.jpg', type: 'jpeg', quality: 89 })
   if (process.argv.includes('--print-preview') && [1440, 390].includes(width)) {
     // Only the built-in public fixture is rendered here.
@@ -69,8 +71,11 @@ async function check(browser, width) {
   assert.equal(await layout.getAttribute('aria-pressed'), 'false')
   await layout.click()
   await like.click()
+  const settled = page.waitForResponse(r => r.url().endsWith('/like') && r.request().method() === 'DELETE')
   await like.click()
-  await page.waitForFunction(() => document.querySelector('[data-spotlight] [data-kind=like]').getAttribute('aria-pressed') === 'false')
+  await settled
+  await page.waitForFunction(() => sessionStorage.getItem('pulsefeed.feed.v2.900.latest') !== null)
+  assert.equal(await like.getAttribute('aria-pressed'), 'false')
   assert.deepEqual(writes, [['like', true], ['like', false]])
   await play.click()
   await page.waitForFunction(() => document.querySelector('.pf-card video').currentTime > 0)
@@ -93,6 +98,13 @@ async function run() {
   try {
     browser = await chromium.launch({ channel: 'chrome' })
     for (const width of [1440, 390, 320, 768]) await check(browser, width)
+    const cover = await browser.newPage({ viewport: { width: 1680, height: 658 } })
+    await cover.goto(require('node:url').pathToFileURL(resolve('e2e/cover.html')).href)
+    assert.ok(await cover.evaluate(() => [...document.images].every(i => i.naturalWidth)))
+    const banner = await cover.screenshot({ path: 'previews/cover.jpg', type: 'jpeg', quality: 93 })
+    if (process.argv.includes('--print-preview')) {
+      for (const part of banner.toString('base64').match(/.{1,4096}/g)) console.log('Preview-1680 ' + part)
+    }
   } finally {
     await browser?.close()
     server.httpServer.close()
