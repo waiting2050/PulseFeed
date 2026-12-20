@@ -2,6 +2,8 @@
 import React from 'react'
 
 const GLYPHS = {
+  grid: { paths: ['M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'] },
+  wide: { paths: ['M3 4h18v9H3zM3 17h7v3H3zM14 17h7v3h-7z'] },
   home: { paths: ['M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'] },
   plus: { paths: ['M12 5v14M5 12h14'] },
   up: { paths: ['M5 15l7-7 7 7'] },

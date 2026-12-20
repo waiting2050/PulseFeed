@@ -101,6 +101,21 @@ jobs:
       - name: build
         run: npm run build
 
+      - name: Check discovery on desktop and touch screens
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node e2e/discover.cjs --print-preview
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: discovery-previews
+          path: apps/web/previews/*.jpg
+          if-no-files-found: ignore
+          retention-days: 7
+
   integration:
     name: MySQL / Redis / RabbitMQ + race
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'

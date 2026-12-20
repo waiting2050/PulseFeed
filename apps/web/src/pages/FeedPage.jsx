@@ -91,6 +91,13 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const scene = clipId ? (from ? from.scene : DEFAULT_SCENE) : readScene(location.search)
   const backPath = from ? from.path : `/feed?scene=${scene}`
 
+  const [wide, setWide] = useState(() => {
+    try { return localStorage.getItem('pulsefeed.layout') !== 'grid' } catch { return true }
+  })
+  function switchLayout() {
+    setWide(!wide)
+    try { localStorage.setItem('pulsefeed.layout', wide ? 'grid' : 'wide') } catch { /* 本次仍可切换 */ }
+  }
   const [items, setItems] = useState([])
   const [cursor, setCursor] = useState('')
   const [hasMore, setHasMore] = useState(false)
@@ -348,15 +355,17 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   return (
     <div className="pf-feed-page">
       <header className="pf-feed-heading">
-        <div>
-          <h1>发现</h1>
-        </div>
+        <h1>发现</h1>
+        <SceneTabs scenes={SCENES} scene={scene} onChange={handleScene} hint={SCENE_HINTS[scene]} />
+        <button type="button" className="pf-layout-switch" aria-label="首条大图" aria-pressed={wide}
+          title={wide ? '切换到网格' : '切换到首条大图'} onClick={switchLayout}>
+          <Icon name={wide ? 'grid' : 'wide'} size={20} />
+        </button>
         <button type="button" className="pf-feed-refresh" disabled={loadingFirst || loadingMore || Boolean(clipId)}
           onClick={() => { clearFeedProgress(feedOwner, scene); loadFirstPage(scene) }}>
-          <Icon name="refresh" size={17} />{loadingFirst ? '刷新中…' : '刷新'}
+          <Icon name="refresh" size={18} /><span>{loadingFirst ? '刷新中…' : '刷新'}</span>
         </button>
       </header>
-      <SceneTabs scenes={SCENES} scene={scene} onChange={handleScene} hint={SCENE_HINTS[scene]} />
 
       <ErrorBanner message={firstError} onRetry={() => loadFirstPage(scene)} />
 
@@ -398,6 +407,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
             <ClipCard
               key={item.clip_id}
               rank={scene === 'hot' ? index + 1 : undefined}
+              featured={wide && index === 0 && Boolean(item.cover_url || item.video_url)}
               item={item}
               scene={scene}
               busy={false}
