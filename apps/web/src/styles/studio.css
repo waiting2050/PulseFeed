@@ -146,7 +146,9 @@ span.pf-avatar { background: linear-gradient(135deg,#473758,#813d54); color: whi
 .pf-composer .pf-field { margin: 0; }
 .pf-composer .pf-field-hint { font-size: 12px; }
 .pf-copy .pf-field-hint { align-self: flex-end; }
-.pf-copy .pf-form-actions { margin-top: auto; }
+.pf-copy .pf-form-actions { margin-top: auto; gap: 12px; }
+.pf-copy .pf-form-actions .pf-ghost-btn { flex: none; }
+.pf-copy .pf-form-actions .pf-primary-btn { flex: 1; min-width: 0; }
 .pf-copy .pf-primary-btn { width: 100%; min-height: 46px; }
 .pf-preview { display: block; width: 100%; aspect-ratio: 16 / 9; background: black; border-radius: 12px; }
 .pf-composer .pf-file { padding: 16px; border-radius: 12px; }

@@ -112,7 +112,6 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const [actionError, setActionError] = useState('')
   const [deepItem, setDeepItem] = useState(null)
   const [deepError, setDeepError] = useState('')
-  const deepFetchRef = useRef('')
   const [playingId, setPlayingId] = useState(null)
   // 每次 Feed 请求生成一个 request_id，同批返回的卡片共用，供展示/播放事件按批关联。
   const requestIdRef = useRef(newClientId('feed'))
@@ -223,34 +222,23 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const firstPageReady = items.length > 0 && !loadingFirst && !firstError
   useMediaPrefetch(firstPageReady, [scene, firstPageReady])
 
-  // 深链兜底：列表里已有该条就直接复用，否则每个 id 只按需拉取一次。
+  // 列表变化但仍缺同一个作品时，保留在途请求；只在目标变化时丢弃响应。
+  const activeIndex = clipId ? items.findIndex(item => String(item.clip_id) === clipId) : -1
+  const missingId = activeIndex < 0 ? clipId : null
   useEffect(() => {
-    if (!clipId) {
-      deepFetchRef.current = ''
-      setDeepItem(null)
-      setDeepError('')
-      return undefined
-    }
-    if (items.some((item) => String(item.clip_id) === clipId)) {
-      setDeepError('')
-      return undefined
-    }
-    if (deepFetchRef.current === clipId) return undefined
-    deepFetchRef.current = clipId
-    let alive = true
+    setDeepItem(null)
     setDeepError('')
-    api
-      .getClip(clipId)
-      .then((data) => {
-        if (alive) setDeepItem(normalizeClip(data, clipId))
+    if (!missingId) return
+    let alive = true
+    api.getClip(missingId)
+      .then(data => {
+        if (alive) setDeepItem(normalizeClip(data, missingId))
       })
-      .catch((err) => {
+      .catch(err => {
         if (alive) setDeepError(err.message)
       })
-    return () => {
-      alive = false
-    }
-  }, [clipId, items])
+    return () => { alive = false }
+  }, [missingId])
 
   // patchCreator 同步更新同一作者的所有卡片与详情，关注态在当前列表内立即一致。
   const patchCreator = useCallback((creatorId, following) => {
@@ -362,8 +350,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     [patchItem],
   )
 
-  const activeIndex = clipId ? items.findIndex((item) => String(item.clip_id) === clipId) : -1
-  const activeItem = clipId ? items[activeIndex] || deepItem : null
+  const activeItem = items[activeIndex] || (deepItem && String(deepItem.clip_id) === clipId ? deepItem : null)
 
   // 距末尾两条时提前拉一页。整页重复或请求失败时，等用户主动重试。
   useEffect(() => {

@@ -61,6 +61,21 @@ export default function PublishPage({ onCreated, onPublished }) {
   const [notice, setNotice] = useState('')
   // 发布幂等键按「一次提交」粒度保留：提交失败后手动重试沿用同一个 key，成功后清空。
   const publishKeyRef = useRef('')
+  const activeUpload = useRef(null)
+  const [assets] = useState(() => new WeakMap())
+  useEffect(() => () => activeUpload.current?.abort(), [])
+
+  // File 对象按身份区分，替换同名文件也不能复用上一次的 URL。
+  async function uploadOnce(source, kind, signal) {
+    if (assets.has(source)) return assets.get(source)
+    setStage(kind === 'cover' ? 'cover' : 'uploading')
+    const result = kind === 'cover'
+      ? await api.uploadFile(source, kind, signal)
+      : await api.uploadVideo(source, { onProgress: setUploadProgress, signal })
+    signal.throwIfAborted()
+    assets.set(source, result)
+    return result
+  }
 
   // 修改任一素材或文案即视为新提交；原样重试继续使用旧键。
   useEffect(() => {
@@ -119,24 +134,27 @@ export default function PublishPage({ onCreated, onPublished }) {
       return
     }
 
+    if (activeUpload.current) return
+    const controller = new AbortController()
+    const { signal } = controller
+    activeUpload.current = controller
     try {
       if (!publishKeyRef.current) {
         publishKeyRef.current = newClientId('pf')
       }
-      setStage('uploading')
       setUploadProgress(null)
       // 短视频仍走单请求；超过 16MiB 时 uploadVideo 内部切到分片通道并回报进度。
-      const uploaded = await api.uploadVideo(file, { onProgress: setUploadProgress })
+      const uploaded = await uploadOnce(file, 'video', signal)
 
       // 后端抽帧成功时回传 cover_url，未手动选封面则直接沿用首帧；时长同样透传给创建接口。
       let coverUrl = uploaded.cover_url || ''
       const durationMs = uploaded.duration_ms || 0
       if (cover) {
-        setStage('cover')
-        const uploadedCover = await api.uploadFile(cover, 'cover')
+        const uploadedCover = await uploadOnce(cover, 'cover', signal)
         coverUrl = uploadedCover.url
       }
 
+      signal.throwIfAborted()
       setStage('creating')
       await api.publishClip({
         title: title.trim(),
@@ -154,8 +172,9 @@ export default function PublishPage({ onCreated, onPublished }) {
       onCreated?.()
       setNotice('作品发布成功')
     } catch (err) {
-      setError(err.message)
+      setError(signal.aborted ? '上传已取消，已保留所选素材。' : err.message)
     } finally {
+      activeUpload.current = null
       setStage('')
       setUploadProgress(null)
     }
@@ -275,10 +294,17 @@ export default function PublishPage({ onCreated, onPublished }) {
             </p>
           ) : null}
 
+          {!stage && file && assets.has(file) && (
+            <p className="pf-field-hint" role="status">视频已上传，继续发布时无需重传。</p>
+          )}
           <div className="pf-form-actions">
+            {(stage === 'uploading' || stage === 'cover') && (
+              <button type="button" className="pf-ghost-btn"
+                onClick={() => activeUpload.current?.abort()}>取消上传</button>
+            )}
             <button type="submit" className="pf-primary-btn" disabled={submitting}>
               {submitting ? <Spinner label={STAGE_LABELS[stage]} /> : null}
-              {submitting ? '处理中…' : '上传并发布'}
+              {submitting ? '处理中…' : file && assets.has(file) ? '继续发布' : '上传并发布'}
             </button>
           </div>
         </div>

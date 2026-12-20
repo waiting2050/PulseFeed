@@ -208,7 +208,7 @@ export default function App() {
               />
             }
           />
-          <Route path="/publish" element={<PublishPage
+          <Route path="/publish" element={<PublishPage key={feedOwner}
             onCreated={() => clearFeedProgress(feedOwner, 'latest')}
             onPublished={() => navigate('/me')}
           />} />

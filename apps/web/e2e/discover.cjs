@@ -131,6 +131,58 @@ async function check(browser, width) {
   await page.waitForFunction(() => document.querySelectorAll('.pf-card').length === 3)
   await page.waitForURL('**/feed?scene=following')
   assert.equal(await page.locator('.pf-sheet').count(), 0)
+  if (width === 390 || width === 1440) {
+    const submissions = []
+    let uploads = 0
+    await page.route('**/api/uploads', async route => {
+      uploads++
+      if (uploads === 1) {
+        await new Promise(resolve => setTimeout(resolve, 400))
+        return route.fulfill({ json: { code: 0, data: { url: '/aborted.mp4' } } })
+      }
+      if (uploads === 3) return route.fulfill({ status: 503, json: { code: 503, message: '封面失败' } })
+      const url = uploads === 2 ? '/clip.mp4' : '/cover.jpg'
+      return route.fulfill({ json: { code: 0, data: { url } } })
+    })
+    await page.route('**/api/clips', async route => {
+      const req = route.request()
+      submissions.push([req.headers()['idempotency-key'], req.postDataJSON()])
+      if (submissions.length === 1) return route.fulfill({ status: 503, json: { code: 503, message: '创建失败' } })
+      return route.fulfill({ json: { code: 0, data: { clip_id: 95 } } })
+    })
+    await page.goto('http://127.0.0.1:15173/publish')
+    await page.locator('#pf-publish-file').setInputFiles(resolve('../../scripts/demo/dawn.mp4'))
+    await page.locator('#pf-publish-cover').setInputFiles(resolve('../../scripts/demo/dusk.jpg'))
+    await page.locator('#pf-publish-title-input').fill('山谷日出')
+    const submit = page.locator('.pf-form-actions button[type=submit]')
+    const started = page.waitForRequest('**/api/uploads')
+    await submit.click()
+    await started
+    await page.getByText('取消上传', { exact: true }).click()
+    await page.getByText(/上传已取消/).waitFor()
+    await submit.click()
+    await page.getByText('封面失败').waitFor()
+    await page.getByText(/视频已上传/).waitFor()
+    await submit.click()
+    await page.getByText('创建失败').waitFor()
+    await submit.click()
+    await page.getByText('作品发布成功').waitFor()
+    assert.equal(uploads, 4)
+    assert.equal(submissions.length, 2)
+    assert.ok(submissions[0][0])
+    assert.equal(submissions[0][1].video_url, '/clip.mp4')
+    assert.equal(submissions[0][1].cover_url, '/cover.jpg')
+    assert.deepEqual(submissions[0], submissions[1])
+    console.log('PASS cancel, cover retry, create retry with stable body and key at', width)
+  }
+  // A slow deep link may outlive a successful first-page request that omits it.
+  await page.evaluate(() => sessionStorage.clear())
+  await page.route('**/api/clips/888', async route => {
+    await new Promise(resolve => setTimeout(resolve, 350))
+    await route.fulfill({ json: { code: 0, data: { ...items[0], title: '列表之外', clip_id: 888 } } })
+  })
+  await page.goto('http://127.0.0.1:15173/clip/888')
+  await page.locator('.pf-sheet').getByText('列表之外', { exact: true }).first().waitFor()
   assert.deepEqual(errors, [])
   await page.close()
   console.log('PASS discovery, layout persistence, like, play, next and close at', width)
