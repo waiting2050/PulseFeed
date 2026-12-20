@@ -66,19 +66,11 @@ type sessionData struct {
 	Account          string `json:"account"`
 }
 
-// newSessionServer 装配真实依赖并清空测试 Redis 库，保证限流计数不跨用例串味。
+// newSessionServer 装配真实依赖并隔离 Redis 键，保证限流计数不跨用例串味。
 func newSessionServer(t *testing.T) *sessionServer {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	client := redis.NewClient(&redis.Options{
-		Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis),
-		DB:   15,
-	})
-	if err := client.FlushDB(context.Background()).Err(); err != nil {
-		t.Fatalf("清空测试 Redis 失败: %v", err)
-	}
-	t.Cleanup(func() { _ = client.Close() })
-
+	client, _ := scopedRedis(t)
 	issuer, err := infrajwt.New(integrationJWTSecret, 30*time.Minute, 30*time.Second)
 	if err != nil {
 		t.Fatalf("初始化签发器失败: %v", err)

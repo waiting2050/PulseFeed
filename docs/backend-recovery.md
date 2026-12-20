@@ -49,4 +49,4 @@
 go test -tags=integration ./test/integration -count=1 -v -run '^(TestLatestCacheRecovery|TestRelayUnroutableRecovery|TestPublishChannelRecovery|TestEmbeddingBacklogRecovery)$'
 ```
 
-上述四项测试使用独立 MySQL schema、Redis DB 15 的临时页键和独立 RabbitMQ 测试拓扑。仅运行指定用例即可复现，完整集成套件另有清空测试 Redis 库的用例，请使用专用测试环境。
+上述四项测试使用独立 MySQL schema、Redis DB 15 的临时页键和独立 RabbitMQ 测试拓扑。仅运行指定用例即可复现，目前互动计数与会话测试已改为独立键前缀，清理时只删除当前前缀下的键。其他用例仍可能读写固定键，请使用专用测试环境。可用 `PULSEFEED_IT_REDIS_DB` 选择测试库（1–15，默认 15）。

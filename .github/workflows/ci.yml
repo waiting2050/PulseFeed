@@ -6,11 +6,13 @@ on:
     paths:
       - 'apps/api/**'
       - 'apps/web/**'
+      - 'scripts/seed-demo*.mjs'
       - '.github/workflows/**'
   pull_request:
     paths:
       - 'apps/api/**'
       - 'apps/web/**'
+      - 'scripts/seed-demo*.mjs'
       - '.github/workflows/**'
 
 permissions:
@@ -90,6 +92,9 @@ jobs:
 
       - name: web unit tests
         run: npm test
+
+      - name: Check local demo script against HTTP fixtures
+        run: node --test ../../scripts/seed-demo.test.mjs
 
       - name: build
         run: npm run build

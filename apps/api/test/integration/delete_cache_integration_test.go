@@ -27,7 +27,7 @@ func TestDeleteInvalidatesFeedCache(t *testing.T) {
 	ctx := context.Background()
 	client := redis.NewClient(&redis.Options{
 		Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis),
-		DB:   15,
+		DB:   integrationRedisDB,
 	})
 	defer client.Close()
 	if err := client.Ping(ctx).Err(); err != nil {

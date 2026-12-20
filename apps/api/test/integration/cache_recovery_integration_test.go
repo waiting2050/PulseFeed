@@ -5,7 +5,11 @@ package integration
 import (
 	"context"
 	"fmt"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+	obs "pulsefeed/internal/application/observability"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +20,7 @@ import (
 	appfeed "pulsefeed/internal/application/feed"
 	domfeed "pulsefeed/internal/domain/feed"
 	infracache "pulsefeed/internal/infra/cache"
+	infraaccount "pulsefeed/internal/infra/persistence/account"
 	infraclip "pulsefeed/internal/infra/persistence/clip"
 	infrafeed "pulsefeed/internal/infra/persistence/feed"
 )
@@ -42,13 +47,95 @@ func (c *scopedPages) FeedVersion(ctx context.Context) (string, error) {
 	return c.scope + ":" + v, err
 }
 
+type latestMetrics struct {
+	obs.Metrics
+	hits, misses atomic.Int64
+}
+
+func (*latestMetrics) ObserveFeed(string, string, time.Duration) {}
+func (m *latestMetrics) ObserveCache(result string) {
+	switch result {
+	case "hit":
+		m.hits.Add(1)
+	case "miss":
+		m.misses.Add(1)
+	}
+}
+
+type latestTrace struct {
+	logger.Interface
+	query string
+}
+
+func (l *latestTrace) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
+	sql, _ := fc()
+	if strings.Contains(sql, "pf_clips AS c") {
+		l.query = sql
+	}
+}
+
+// Capture the actual GORM statement outside the timed portion.
+func explainLatest(t *testing.T, ctx context.Context, cursor *domfeed.Cursor, db *gorm.DB) {
+	t.Helper()
+	trace := &latestTrace{Interface: logger.Discard}
+	repo := infrafeed.New(db.Session(&gorm.Session{Logger: trace}))
+	if _, err := repo.ListLatestPage(ctx, cursor, 11); err != nil || trace.query == "" {
+		t.Fatalf("capture latest: %v", err)
+	}
+	var rows []struct {
+		Table, Type, Key, Extra string
+		Rows                    int64
+	}
+	if err := db.Raw("EXPLAIN " + trace.query).Scan(&rows).Error; err != nil || len(rows) == 0 {
+		t.Fatalf("EXPLAIN: %v", err)
+	}
+	for _, r := range rows {
+		t.Logf("cursor=%t table=%s access=%s key=%s estimated=%d extra=%s", cursor != nil, r.Table, r.Type, r.Key, r.Rows, r.Extra)
+	}
+}
+
+func TestLatestJoinedPlan(t *testing.T) {
+	if err := infrafeed.EnsureTimelineIndex(testDB); err != nil {
+		t.Fatal(err)
+	}
+	tx := testDB.Begin()
+	if tx.Error != nil {
+		t.Fatal(tx.Error)
+	}
+	defer tx.Rollback()
+	now := time.Now().Truncate(time.Second)
+	var profiles []infraaccount.UserProfileModel
+	var clips []infraclip.ClipModel
+	for i := 0; i < 100; i++ {
+		profiles = append(profiles, infraaccount.UserProfileModel{UserID: int64(880000 + i), Nickname: fmt.Sprintf("author%d", i)})
+	}
+	for i := 0; i < 2000; i++ {
+		clips = append(clips, infraclip.ClipModel{CreatorID: profiles[i%100].UserID, Title: "timeline", VideoURL: "/test.mp4", Status: 1, IdempotencyKey: fmt.Sprintf("plan-%d", i), PublishedAt: now.Add(time.Duration(i) * time.Second)})
+	}
+	for _, v := range []any{&profiles, &clips} {
+		if err := tx.CreateInBatches(v, 200).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stats []infraclip.ClipStatsModel
+	for _, c := range clips {
+		stats = append(stats, infraclip.ClipStatsModel{ClipID: c.ID})
+	}
+	if err := tx.CreateInBatches(&stats, 200).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	explainLatest(t, ctx, nil, tx)
+	explainLatest(t, ctx, &domfeed.Cursor{PublishedAt: clips[999].PublishedAt, ClipID: clips[999].ID}, tx)
+}
+
 func TestLatestCacheRecovery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := infrafeed.EnsureTimelineIndex(testDB); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	now := time.Now().Truncate(time.Second)
 	ids := make([]int64, 0, 30)
 	defer func() {
 		if len(ids) > 0 {
@@ -58,6 +145,8 @@ func TestLatestCacheRecovery(t *testing.T) {
 	for i := 0; i < 30; i++ {
 		ids = append(ids, seedClip(t, 7301, fmt.Sprintf("cache-%d-%d", now.UnixNano(), i), now.Add(time.Duration(i)*time.Second), 1))
 	}
+	explainLatest(t, ctx, nil, testDB)
+	explainLatest(t, ctx, &domfeed.Cursor{PublishedAt: now.Add(20 * time.Second), ClipID: ids[20]}, testDB)
 	repo := &measuredLatest{Repository: infrafeed.New(testDB)}
 	req := appfeed.FeedRequest{Scene: "latest", Limit: 10}
 	baseline, err := appfeed.New(repo).GetFeed(ctx, &req)
@@ -81,7 +170,7 @@ func TestLatestCacheRecovery(t *testing.T) {
 		return nil
 	}
 	open := func() *redis.Client {
-		client := redis.NewClient(&redis.Options{Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis), DB: 15})
+		client := redis.NewClient(&redis.Options{Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis), DB: integrationRedisDB})
 		if err := client.Ping(ctx).Err(); err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +179,8 @@ func TestLatestCacheRecovery(t *testing.T) {
 	client := open()
 	defer client.Close()
 	pages := &scopedPages{FeedCache: infracache.NewFeedCache(client)}
-	cached := appfeed.New(repo, appfeed.WithFeedCache(pages))
+	metrics := new(latestMetrics)
+	cached := appfeed.New(repo, appfeed.WithFeedCache(pages), appfeed.WithMetrics(metrics))
 	direct := appfeed.New(repo)
 	const batches = 10
 	for _, n := range []int{1, 16, 64} {
@@ -99,7 +189,8 @@ func TestLatestCacheRecovery(t *testing.T) {
 			if mode == "direct" {
 				svc = direct
 			}
-			var reads int64
+			var reads, hits, misses int64
+			var elapsed time.Duration
 			var latencies []time.Duration
 			for batch := 0; batch < batches; batch++ {
 				pages.scope = fmt.Sprintf("%s:%d:%d:%s:%d", testSchema, now.UnixNano(), n, mode, batch)
@@ -123,8 +214,14 @@ func TestLatestCacheRecovery(t *testing.T) {
 						samples[i] = time.Since(begin)
 					}(i)
 				}
+				metrics.hits.Store(0)
+				metrics.misses.Store(0)
+				begin := time.Now()
 				close(start)
 				wg.Wait()
+				elapsed += time.Since(begin)
+				hits += metrics.hits.Load()
+				misses += metrics.misses.Load()
 				for _, err := range errs {
 					if err != nil {
 						t.Fatal(err)
@@ -139,7 +236,10 @@ func TestLatestCacheRecovery(t *testing.T) {
 				latencies = append(latencies, samples...)
 			}
 			sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
-			t.Logf("mode=%s concurrency=%d requests=%d mysql_reads=%d p95=%v", mode, n, len(latencies), reads, latencies[(95*len(latencies)+99)/100-1])
+			if mode != "direct" && hits+misses != int64(len(latencies)) {
+				t.Fatal("missing page observations")
+			}
+			t.Logf("mode=%s concurrency=%d requests=%d mysql_reads=%d p95=%v p99=%v req_per_s=%.1f hits=%d misses=%d", mode, n, len(latencies), reads, latencies[(95*len(latencies)+99)/100-1], latencies[(99*len(latencies)+99)/100-1], float64(len(latencies))/elapsed.Seconds(), hits, misses)
 		}
 	}
 	// 仅断开测试客户端，已有 Redis 容器和其他客户端不受影响。

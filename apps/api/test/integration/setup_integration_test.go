@@ -10,6 +10,7 @@
 //	PULSEFEED_IT_RABBITMQ_URL='amqp://pulsefeed:pulsefeed@127.0.0.1:5673/' \
 //	go test -tags=integration ./test/integration -v -count=1
 //
+// PULSEFEED_IT_REDIS_DB 选择专用逻辑库（1–15，默认 15），不可与业务共用。
 // Windows PowerShell 用 $env:PULSEFEED_IT_MYSQL_DSN='...' 逐条设置。
 // 默认值对应 apps/docker-compose.yml 的默认宿主端口；若端口被占用，用临时 .env 换端口后同步覆盖上述环境变量。
 // 排障：连接失败时先 `docker compose ps` 确认 mysql/redis/rabbitmq 为 healthy；
@@ -20,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -53,34 +55,64 @@ var testDB *gorm.DB
 // testSchema 记录独立 schema 名，供断言输出与清理使用。
 var testSchema string
 
-func TestMain(m *testing.M) {
+var integrationRedisDB int
+
+func TestMain(m *testing.M) { os.Exit(runIntegration(m)) }
+
+func runIntegration(m *testing.M) (code int) {
+	index, parseErr := strconv.Atoi(envOr("PULSEFEED_IT_REDIS_DB", "15"))
+	if parseErr != nil || index < 1 || index > 15 {
+		fmt.Fprintln(os.Stderr, "PULSEFEED_IT_REDIS_DB must be 1..15")
+		return 1
+	}
+	integrationRedisDB = index
 	dsn := envOr("PULSEFEED_IT_MYSQL_DSN", defaultMySQLDSN)
 	redisAddr := envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis)
 	mqURL := envOr("PULSEFEED_IT_RABBITMQ_URL", defaultMQURL)
 
+	if err := checkRedis(redisAddr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if err := checkRabbitMQ(mqURL); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	cfg, err := mysqlDriver.ParseDSN(dsn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "解析 PULSEFEED_IT_MYSQL_DSN 失败: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	testSchema = fmt.Sprintf("pulsefeed_it_%d", time.Now().UnixNano())
 
 	serverDB, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "连接 MySQL 失败: %v\n", err)
-		os.Exit(1)
+		return 1
+	}
+	if pool, e := serverDB.DB(); e == nil {
+		defer pool.Close()
 	}
 	if err := serverDB.Exec("CREATE DATABASE `" + testSchema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci").Error; err != nil {
 		fmt.Fprintf(os.Stderr, "创建独立 schema %s 失败: %v\n", testSchema, err)
-		os.Exit(1)
+		return 1
 	}
 
+	defer func() {
+		if err := serverDB.Exec("DROP DATABASE `" + testSchema + "`").Error; err != nil {
+			fmt.Fprintf(os.Stderr, "清理 schema %s 失败: %v\n", testSchema, err)
+			code = 1
+		}
+	}()
 	schemaCfg := *cfg
 	schemaCfg.DBName = testSchema
 	db, err := gorm.Open(mysql.Open(schemaCfg.FormatDSN()), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "连接独立 schema 失败: %v\n", err)
-		os.Exit(1)
+		return 1
+	}
+	if sqlDB, e := db.DB(); e == nil {
+		defer sqlDB.Close()
 	}
 	models := []any{
 		&infraclip.ClipModel{},
@@ -103,24 +135,13 @@ func TestMain(m *testing.M) {
 	}
 	if err := db.AutoMigrate(models...); err != nil {
 		fmt.Fprintf(os.Stderr, "独立 schema 建表失败: %v\n", err)
-		os.Exit(1)
+		return 1
 	}
 	testDB = db
 
-	checkRedis(redisAddr)
-	checkRabbitMQ(mqURL)
-	fmt.Printf("integration env ready: schema=%s redis=%s rabbitmq=ready\n", testSchema, redisAddr)
+	fmt.Printf("integration env ready: schema=%s redis=%s db=%d rabbitmq=ready\n", testSchema, redisAddr, integrationRedisDB)
 
-	code := m.Run()
-
-	if sqlDB, err := db.DB(); err == nil {
-		_ = sqlDB.Close()
-	}
-	if err := serverDB.Exec("DROP DATABASE `" + testSchema + "`").Error; err != nil {
-		fmt.Fprintf(os.Stderr, "清理 schema %s 失败: %v\n", testSchema, err)
-		code = 1
-	}
-	os.Exit(code)
+	return m.Run()
 }
 
 // envOr 读取环境变量，缺失时回退默认值。
@@ -131,26 +152,25 @@ func envOr(key, fallback string) string {
 	return fallback
 }
 
-// checkRedis 真实连接并 PING Redis，不可用直接终止测试进程。
-func checkRedis(addr string) {
-	client := redis.NewClient(&redis.Options{Addr: addr, DB: 15})
+// checkRedis 真实连接并 PING Redis，启动前检查依赖。
+func checkRedis(addr string) error {
+	client := redis.NewClient(&redis.Options{Addr: addr, DB: integrationRedisDB})
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := client.Ping(ctx).Err(); err != nil {
-		fmt.Fprintf(os.Stderr, "Redis 不可用（%s）: %v\n", addr, err)
-		os.Exit(1)
+		return fmt.Errorf("Redis 不可用（%s）: %w", addr, err)
 	}
+	return nil
 }
 
 // checkRabbitMQ 真实建立 AMQP 连接后立即关闭，验证 MQ 可达。
-func checkRabbitMQ(url string) {
+func checkRabbitMQ(url string) error {
 	conn, err := amqp.Dial(url)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "RabbitMQ 不可用: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("RabbitMQ 不可用: %w", err)
 	}
-	_ = conn.Close()
+	return conn.Close()
 }
 
 // uniqueKey 为每次运行生成互不冲突的 idempotency key / event_id。

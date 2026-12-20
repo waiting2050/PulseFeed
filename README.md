@@ -15,6 +15,10 @@
 
 **PulseFeed** 用 Go 和 React 实现短视频发布、浏览与互动。后端采用模块化单体，Gin API 处理请求，Worker 异步分发视频、持久化互动并生成标题向量。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
 
+**本地试跑**　[配置环境并启动](#quickstart) → [导入 3 条原创短片](#demo) → [打开 Web](http://localhost:8088)
+
+**直接看界面**　[桌面发现页](docs/screenshots/discover.png) · [手机导航](docs/screenshots/mobile.png) · [播放演示](docs/screenshots/tour.gif)
+
 <details>
 <summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
 
@@ -72,6 +76,8 @@ flowchart TD
 <a id="verify"></a>
 
 ## 性能实测
+
+[为什么 593 次缓存未命中只查了 10 次列表？查看冷热对照、SQL 执行计划和监控自检](docs/latest-evidence.md)
 
 **最新流固定首页** · Windows 本机 Docker · 预热后重复请求 `GET /api/feed?scene=latest&limit=20`
 
@@ -204,7 +210,36 @@ Invoke-RestMethod http://localhost:18090/health
 | API 健康检查 | [localhost:8090/health](http://localhost:8090/health) |
 | RabbitMQ 管理台 | [localhost:15673](http://localhost:15673) |
 
-### 一键导入演示内容
+<a id="demo"></a>\n\n### 一键导入演示内容
+
+<details>
+<summary>想在演示后只清掉示例数据？先用独立 Compose 项目启动</summary>
+
+以下 PowerShell 命令从仓库根目录执行。先用 `docker compose ls -a` 和 `docker volume ls` 确认项目名 `pulsefeed-tour`、同名前缀卷和演示端口都未被使用。此项目只放示例数据。请在新窗口运行，避免修改日常开发配置。
+
+```powershell
+$env:MYSQL_PORT='23307'
+$env:REDIS_PORT='26380'
+$env:RABBITMQ_PORT='25673'
+$env:RABBITMQ_UI_PORT='35673'
+$env:WORKER_METRICS_PORT='29092'
+$env:API_PORT='28090'
+$env:WEB_PORT='28088'
+docker compose -f apps/docker-compose.yml -p pulsefeed-tour up -d --build --wait
+if ($LASTEXITCODE -ne 0) { throw '请先检查演示容器状态' }
+Invoke-RestMethod http://127.0.0.1:28090/health -ErrorAction Stop
+node scripts/seed-demo.mjs 28090
+node scripts/seed-demo.mjs 28090 --check
+```
+
+打开 [独立演示站](http://localhost:28088)，用观众账号确认最新流有三条短片，关注流里有两位作者。重复执行导入命令应提示已导入。清理前检查项目里没有要保留的作品。以下命令会删除该独立项目的容器及其全部卷。不要对日常开发项目运行。
+
+```powershell
+docker compose -f apps/docker-compose.yml -p pulsefeed-tour down --volumes
+if ($LASTEXITCODE -eq 0) { Remove-Item -LiteralPath .pulsefeed-demo-28090.json }
+```
+
+</details>
 
 在本地开发环境启动 API 和 Worker 后，用 Node.js 20+ 从**仓库根目录**运行以下命令。它会通过 HTTP 写入 2 位作者、1 位观众、3 条原创短片、2 条关注、3 个赞和 1 条评论。
 
@@ -219,7 +254,7 @@ node scripts/seed-demo.mjs
 使用终端输出的观众账号登录，打开「关注」，点开视频后上下滑动。切换到星夜作品的作者账号，可以查看互动消息。异步分发可能需要几秒，列表未更新时点「刷新」。
 
 - 如果 API 在 18090 端口，运行 `node scripts/seed-demo.mjs 18090`。
-- 随机密码和执行进度保存在仓库根目录的 `.pulsefeed-demo-<端口>.json`，已被 Git 忽略。请保密。保留文件并串行重跑可跳过已完成步骤。若重建了数据库，请先移走对应的进度文件。
+- 随机密码和执行进度保存在仓库根目录的 `.pulsefeed-demo-<端口>.json`，已被 Git 忽略。请保密。保留文件并串行重跑可跳过已完成步骤。运行 `node scripts/seed-demo.mjs 18090 --check` 可只读核对三条作品、封面和视频（默认端口可省略）。检查使用 GET 请求，不校验关注关系或完整播放。若重建了数据库，请先移走对应的进度文件。
 - 想逐个请求查看响应，可在 VS Code REST Client 打开 [feed.http](docs/feed.http)，修改端口后按顺序运行。只读示例覆盖最新流、游标翻页、详情、评论和热榜。
 
 <details>

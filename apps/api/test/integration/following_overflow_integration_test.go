@@ -26,7 +26,7 @@ import (
 func TestFollowingPagingRecoversTrimmedOverflow(t *testing.T) {
 	ctx := context.Background()
 	redisAddr := envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis)
-	client := redis.NewClient(&redis.Options{Addr: redisAddr, DB: 15})
+	client := redis.NewClient(&redis.Options{Addr: redisAddr, DB: integrationRedisDB})
 	defer client.Close()
 
 	suffix := time.Now().UnixNano() % 1_000_000

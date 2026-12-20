@@ -41,6 +41,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   }
 
   const wheelLock = useRef(0)
+  const [retryClip, setRetryClip] = useState(null)
   const [mediaError, setMediaError] = useState('')
   const [draft, setDraft] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -74,6 +75,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   }
 
   useEffect(() => {
+    setRetryClip(null)
     setMediaError('')
     setAdded([])
     setDraft('')
@@ -208,21 +210,27 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
               step(Math.sign(event.deltaY))
             }}>
             <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
-              {item.video_url ? (
+              {item.video_url && !mediaError ? (
                 <VideoPlayer
                   clipId={item.clip_id}
                   src={item.video_url}
                   poster={item.cover_url}
                   title={title}
                   variant="sheet"
-                  onError={() => setMediaError('素材暂时无法播放，已回退到封面。')}
+                  autoPlay={retryClip === item.clip_id}
+                  onError={() => setMediaError('视频暂时无法播放')}
                 />
               ) : null}
             </ClipCover>
             {mediaError ? (
-              <p className="pf-note" role="status">
-                {mediaError}
-              </p>
+              <div className="pf-media-retry">
+                <span role="status">{mediaError}</span>
+                <button type="button" onClick={() => {
+                  setRetryClip(item.clip_id)
+                  setMediaError('')
+                  dialogRef.current?.focus()
+                }}>重新播放</button>
+              </div>
             ) : null}
           </div>
 
