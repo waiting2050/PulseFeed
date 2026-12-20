@@ -13,7 +13,7 @@
 
 ¹ 本地 Latest 首页冷缓存实验，10 批 × 64 并发，每批使用独立缓存键。统计范围为列表查询，详见[测试条件](#verify)。
 
-**试跑**　[启动服务](#quickstart) → [导入三条原创短片](#demo) → [打开 Web](http://localhost:8088)　　**预览**　[桌面](docs/screenshots/feed-1440.jpg) · [手机](docs/screenshots/feed-390.jpg)
+**试跑**　[启动服务](#quickstart) → [导入三条原创短片](#demo) → [打开 Web](http://localhost:8088)　　**预览**　[桌面](docs/screenshots/feed-1440.jpg) · [手机](docs/screenshots/feed-390.jpg) · [10 秒操作演示](docs/screenshots/tour.gif)
 
 <details>
 <summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
@@ -136,27 +136,27 @@ node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
   <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
 </p>
 
-点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。
+点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。返回同一频道时，在当前标签页恢复上次的浏览位置。
 
 <sub>以上为 [Chrome 自动验收](apps/web/e2e/discover.cjs) 对生产构建的截图。视频来自仓库原创素材，用户、互动计数和时间为演示数据。</sub>
 
 <details>
-<summary><strong>播放手势、详情与登录页</strong></summary>
+<summary><strong>看 10 秒操作演示 · 播放、切换、收藏</strong></summary>
 
-手机上在视频上半区快速上滑看下一条、下滑返回上一条。在已加载的作品之间用 ↑ / ↓ 切换，或在桌面端视频区域滚动。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+![在 Chrome 中播放星湖短片，打开详情切换作品，收藏晨光，再回到网格](docs/screenshots/tour.gif)
+
+手机上在视频上半区快速上滑看下一条、下滑返回上一条。桌面端按 ↑ / ↓ 或在视频区域滚动。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
 
 ![作品详情与评论](docs/screenshots/viewer.png)
 
 ![桌面端登录页](docs/screenshots/access.png)
-
-[旧版网格的浏览与切换录像](docs/screenshots/tour.gif)
 
 </details>
 
 <details>
 <summary><strong>查看发布工作台、个人主页和消息中心</strong></summary>
 
-在发布页拖入视频即可本地预览，确认标题、简介与封面后再上传。发布成功后可直接进入“我的作品”，无需等待首页缓存刷新。
+在发布页拖入视频即可本地预览，确认标题、简介与封面后再上传。上传中可以取消。视频上传成功后，如果封面上传或创建作品失败，留在本页即可复用视频继续发布。发布成功后可直接进入“我的作品”，无需等待首页缓存刷新。
 
 ![发布工作台与本地视频预览](docs/screenshots/studio.png)
 
@@ -260,6 +260,15 @@ node scripts/seed-demo.mjs
 - 想逐个请求查看响应，可在 VS Code REST Client 打开 [feed.http](docs/feed.http)，修改端口后按顺序运行。只读示例覆盖最新流、游标翻页、详情、评论和热榜。
 
 <details>
+<summary>只读盘点本地上传素材</summary>
+
+在运行默认 Compose 服务的 `apps` 目录执行 `node ../scripts/audit-media.mjs`，使用与启动时相同的 Compose 项目和配置。脚本扫描视频、封面与头像的文件元数据，核对作品、用户资料和分片会话中的引用，包括已隐藏作品。无需读取媒体内容。
+
+未被引用且修改已满 7 天的文件列为候选，报告给出数量、字节数和最多 20 条路径。两个数据源没有共享快照，草稿和外部引用也可能仍在使用文件。请人工核实，脚本不会删除文件。仅适用于小规模本地环境。
+
+</details>
+
+<details>
 <summary>启动可选监控</summary>
 
 在 `apps` 目录运行 `docker compose --profile monitoring up -d prometheus grafana`。Grafana 默认端口为 3000，Prometheus 为 19090。默认凭据仅供本地开发使用。
@@ -295,10 +304,10 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 ## 已知限制与后续方向
 
 - 目前是学习型复现项目，未承诺生产级吞吐量或高可用。
-- Redis 与数据库异步写入仍存在一致性窗口，需要更完整的故障恢复和对账验证。
+- 互动异步写入存在一致性窗口。[对账回归](docs/delivery-rehearsal.md#repair) 覆盖并发写入和读取失败，仍需验证长时间积压的恢复表现。
 - 推荐是轻量文本向量基线，不是训练过的深度推荐模型。
 - 媒体本地存储与多实例部署需要共享存储方案；K8s 清单未经集群级验证。
-- 浏览器演练已覆盖真实登录、播放和收藏，上传界面及评论交互仍需补充端到端测试。
+- 浏览器演练包含登录、播放、收藏和移动端发布。评论交互仍需补充端到端测试。
 
 ## 详细文档
 

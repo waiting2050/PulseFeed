@@ -21,6 +21,14 @@
 .pf-card[data-wide] .pf-cover { aspect-ratio: auto; height: clamp(320px, 26vw, 475px); }
 .pf-card[data-wide]:not([data-spotlight]) .pf-player-video,
 .pf-player-card:fullscreen .pf-player-video { object-fit: contain; }
+/* Reuse the loaded poster behind letterboxed video. Fullscreen stays black. */
+.pf-card[data-wide]:not([data-spotlight]) .pf-cover > img {
+  filter: blur(26px) brightness(.62); transform: scale(1.15);
+}
+.pf-card[data-wide]:not([data-spotlight]) .pf-cover:has(> img) .pf-player:not(:fullscreen),
+.pf-card[data-wide]:not([data-spotlight]) .pf-cover:has(> img) .pf-player:not(:fullscreen) video {
+  background: transparent;
+}
 .pf-card[data-wide]:not([data-spotlight]) .pf-card-body { padding: 15px 18px 10px; }
 .pf-feed-page .pf-card[data-wide] .pf-actions { max-width: 355px; width: 100%; }
 .pf-card[data-spotlight] .pf-player:not(:fullscreen)::after,

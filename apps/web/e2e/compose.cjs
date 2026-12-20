@@ -46,6 +46,23 @@ async function exercise(browser, width) {
   assert.equal(savedClip.saved, false)
   assert.equal(savedClip.save_count, 0)
   assert.equal(await save.getAttribute('aria-pressed'), 'false')
+  // Publish last, after both widths have verified the same three seeded clips.
+  if (width === 390) {
+    await page.goto('http://127.0.0.1:8088/publish')
+    await page.locator('#pf-publish-file').setInputFiles('scripts/demo/dawn.mp4')
+    await page.locator('#pf-publish-title-input').fill('移动端发布验收')
+    const created = page.waitForResponse(r => r.url().endsWith('/api/clips') && r.request().method() === 'POST')
+    await page.locator('.pf-form-actions button[type=submit]').click()
+    const result = await created
+    assert.ok(result.ok(), 'publish returned ' + result.status())
+    const { data } = await result.json()
+    assert.ok(data.clip_id)
+    await page.getByText('作品发布成功').waitFor()
+    await page.goto('http://127.0.0.1:8088/clip/' + data.clip_id)
+    await page.locator('.pf-sheet').getByText('移动端发布验收', { exact: true }).first().waitFor()
+    await page.waitForFunction(() => document.querySelector('.pf-sheet video')?.readyState >= 1)
+    console.log('PASS real mobile upload, publish and deep link')
+  }
   assert.deepEqual(failures, [])
   console.log('PASS real Web login, Latest, Following, playback, save/unsave and fresh read at', width)
   await page.close()

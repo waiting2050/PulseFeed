@@ -12,6 +12,10 @@ import { formatCount, formatDuration, formatTime } from '../lib/format.js'
 // reportedEvents 记录已上报的展示/划走事件，避免同一批请求内重复上报；
 // 卡片卸载重挂后同一 request_id 仍不会重复发送。
 const reportedEvents = new Set()
+function rememberEvent(key) {
+  if (reportedEvents.size >= 4096) reportedEvents.delete(reportedEvents.values().next().value)
+  reportedEvents.add(key)
+}
 
 export default function ClipCard({
   item,
@@ -43,6 +47,18 @@ export default function ClipCard({
   const playedRef = useRef(false)
   const requestId = item.request_id || ''
 
+  const [nearby, setNearby] = useState(() => typeof IntersectionObserver !== 'function')
+  useEffect(() => {
+    if (!hasVideo || !cardRef.current || typeof IntersectionObserver !== 'function') return
+    const observer = new IntersectionObserver(entries => {
+      const visible = entries[entries.length - 1].isIntersecting
+      setNearby(visible)
+      if (!visible) setWatching(false)
+    }, { rootMargin: '400px 0px' })
+    observer.observe(cardRef.current)
+    return () => observer.disconnect()
+  }, [hasVideo])
+
   // reportEvent 统一发送展示/播放事件；未登录、缺少批次或场景时直接跳过。
   function reportEvent(eventType, eventId, watchMs = 0, completed = false) {
     if (!requestId || !scene || !getToken()) return
@@ -72,13 +88,13 @@ export default function ClipCard({
           if (entry.isIntersecting && entry.intersectionRatio >= 0.5) {
             if (exposedRef.current || reportedEvents.has(exposureKey)) continue
             exposedRef.current = true
-            reportedEvents.add(exposureKey)
+            rememberEvent(exposureKey)
             reportEvent('exposed', exposureKey)
             continue
           }
           // 展示过但从未开始播放就被划走：记一次 skip，不计入播放。
           if (!entry.isIntersecting && exposedRef.current && !playedRef.current && !reportedEvents.has(skipKey)) {
-            reportedEvents.add(skipKey)
+            rememberEvent(skipKey)
             reportEvent('skip', skipKey)
           }
         }
@@ -106,7 +122,7 @@ export default function ClipCard({
     <article ref={cardRef} className="pf-card" data-wide={featured || undefined} data-spotlight={spotlight || undefined}>
       <div className="pf-card-media">
         <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
-          {hasVideo ? (
+          {hasVideo && nearby ? (
             <VideoPlayer
               clipId={item.clip_id}
               src={item.video_url}

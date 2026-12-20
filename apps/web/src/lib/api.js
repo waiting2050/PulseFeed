@@ -172,7 +172,7 @@ async function send(path, opts = {}, token = accessToken) {
 
 // upload 不进入重放队列：已经收到 401 的上传按失败抛给页面；
 // 若刷新正在进行，则等刷新结束后用新 access token 发送一次（属于首次发送，不是重放）。
-async function upload(path, formData) {
+async function upload(path, formData, signal) {
   const epoch = sessionEpoch
   if (refreshing) {
     await refreshing.catch(() => {})
@@ -183,7 +183,7 @@ async function upload(path, formData) {
 
   let response
   try {
-    response = await fetch(`/api${path}`, { method: 'POST', headers, body: formData })
+    response = await fetch(`/api${path}`, { method: 'POST', headers, body: formData, signal })
   } catch {
     throw new ApiError('网络异常，上传失败，请重试')
   }
@@ -193,11 +193,11 @@ async function upload(path, formData) {
 }
 
 // uploadSingle 是单请求通道：一次 FormData 提交 file + kind，短视频/封面/头像沿用。
-function uploadSingle(file, kind) {
+function uploadSingle(file, kind, signal) {
   const form = new FormData()
   form.append('file', file)
   form.append('kind', kind)
-  return upload('/uploads', form)
+  return upload('/uploads', form, signal)
 }
 
 // 分片通道常量：阈值只影响前端选通道；分片大小以服务端 init 响应为准。
@@ -478,7 +478,7 @@ async function runMultipartUpload(file, storageKey, options) {
 // 404/410 表示会话失效，清除本地记录后按文档 §8.4 重新 init 一次。
 async function uploadVideo(file, { onProgress, signal } = {}) {
   if (!file || file.size <= MULTIPART_THRESHOLD_BYTES) {
-    return uploadSingle(file, FILE_KIND)
+    return uploadSingle(file, FILE_KIND, signal)
   }
   const epoch = sessionEpoch
   const storageKey = await uploadRecordKey(file, signal, epoch)
@@ -675,7 +675,7 @@ export const api = {
 
   save: (clipId, active) => request(`/clips/${clipId}/save`, { method: active ? 'PUT' : 'DELETE' }),
 
-  uploadFile: (file, kind) => uploadSingle(file, kind),
+  uploadFile: uploadSingle,
 
   // 视频入口：≤16MiB 走单请求，超过则分片续传；封面/头像仍用 uploadFile。
   uploadVideo,

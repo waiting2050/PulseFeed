@@ -11,6 +11,7 @@ on:
       - 'apps/web/nginx.conf'
       - 'apps/monitoring/**'
       - 'scripts/check-dashboard.mjs'
+      - 'scripts/audit-media*.mjs'
 
 permissions:
   contents: read
@@ -62,6 +63,10 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" node apps/web/e2e/compose.cjs
+      - name: Audit media references in the isolated volume
+        run: |
+          node --test scripts/audit-media.test.mjs
+          node scripts/audit-media.mjs | jq -e '.referenced >= 7 and .candidates == 0'
       - name: Check metrics from both Go processes and dashboard queries
         run: |
           # An open port does not imply Grafana has completed migrations and provisioning.
