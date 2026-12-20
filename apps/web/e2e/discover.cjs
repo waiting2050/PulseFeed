@@ -30,12 +30,29 @@ async function check(browser, width) {
     return route.fulfill({ path: resolve('../../scripts/demo', name) })
   })
   const writes = []
+  let retries = 0
+  const longFeed = Array.from({ length: 100 }, (_, i) => ({ ...items[i % 3], clip_id: 100 + i }))
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname
     let data = { items: [] }
     if (path.endsWith('/users/me')) data = { user_id: 900, nickname: '小林' }
     if (path.endsWith('/unread')) data = { unread: 3 }
     if (path.endsWith('/feed')) data = { items, has_more: false }
+    const params = new URL(route.request().url()).searchParams
+    if (path.endsWith('/feed') && params.get('scene') === 'hot') {
+      if (params.get('cursor') === 'next') {
+        retries++
+        if (retries === 1) return route.fulfill({ status: 503, json: { code: 503, message: '稍后再试' } })
+        await new Promise(resolve => setTimeout(resolve, 250))
+        data = { items: [longFeed.at(-1), ...items], has_more: false }
+      } else data = { items: longFeed, has_more: true, next_cursor: 'next' }
+    }
+    if (path.endsWith('/feed') && params.get('scene') === 'following') {
+      if (params.get('cursor')) {
+        await new Promise(resolve => setTimeout(resolve, 350))
+        data = { items: items.slice(1), has_more: false }
+      } else data = { items: [items[0]], has_more: true, next_cursor: 'late' }
+    }
     if (/\/(like|save)$/.test(path)) {
       const kind = path.split('/').pop()
       const active = route.request().method() === 'PUT'
@@ -81,6 +98,39 @@ async function check(browser, width) {
   await page.waitForURL('**/clip/30?**')
   await page.keyboard.press('Escape')
   await page.locator('.pf-sheet').waitFor({ state: 'hidden' })
+  await page.getByRole('tab', { name: '热门', exact: true }).click()
+  await page.locator('.pf-card').nth(99).waitFor({ state: 'attached' })
+  await page.waitForFunction(() => document.querySelector('.pf-card video'))
+  assert.ok(await page.locator('.pf-card video').count() < 30)
+  const last = page.locator('.pf-card-title-btn').last()
+  await last.scrollIntoViewIfNeeded()
+  await page.waitForFunction(() => !document.querySelector('.pf-card video') ||
+    !document.querySelector('.pf-card').querySelector('video'))
+  await last.click()
+  await page.getByText('点击 ↓ 重试').waitFor()
+  assert.equal(retries, 1)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForURL('**/clip/31?**')
+  assert.equal(retries, 2)
+  assert.equal(await page.locator('.pf-card').count(), 103)
+  await page.keyboard.press('Escape')
+  await page.locator('.pf-sheet').waitFor({ state: 'hidden' })
+  const y = await page.evaluate(() => scrollY)
+  assert.ok(y > 1000)
+  await page.reload()
+  await page.waitForFunction(y => Math.abs(window.scrollY - y) < 3, y)
+  console.log('PASS tail retry, dedup, restored offset, mounted players / 103 at', width, await page.locator('.pf-card video').count())
+  // A queued step belongs to this sheet, not to a future page.
+  await page.getByRole('tab', { name: '关注', exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.pf-card').length === 1)
+  await page.locator('.pf-card-title-btn').click()
+  await page.locator('.pf-step [role=status]').filter({ hasText: '加载中…' }).waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => document.querySelectorAll('.pf-card').length === 3)
+  await page.waitForURL('**/feed?scene=following')
+  assert.equal(await page.locator('.pf-sheet').count(), 0)
   assert.deepEqual(errors, [])
   await page.close()
   console.log('PASS discovery, layout persistence, like, play, next and close at', width)

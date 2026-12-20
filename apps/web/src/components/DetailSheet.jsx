@@ -11,7 +11,7 @@ import { api, newClientId } from '../lib/api.js'
 import { formatCount, formatTime } from '../lib/format.js'
 
 export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow,
-  index = -1, total = 0, onStep }) {
+  index = -1, total = 0, onStep, onContinue, loadingMore, pageFailed }) {
   const creator = item.creator || null
   const creatorId = (creator && creator.user_id) || item.creator_id
   const creatorName = (creator && creator.nickname) || `创作者 ${item.creator_id}`
@@ -56,8 +56,23 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
 
   const comments = useApi(() => api.comments(item.clip_id, { limit: 20 }), [item.clip_id])
 
+  const [waiting, setWaiting] = useState(false)
+  const atEnd = index === total - 1
+  const canContinue = atEnd && onContinue
+  // 在预取完成前滑到边界，只排队一次。关闭、换片或编辑评论即取消跳转。
+  useEffect(() => {
+    if (!waiting || loadingMore) return
+    setWaiting(false)
+    if (!atEnd && !submitting && !draft.trim()) onStep(1)
+  }, [waiting, loadingMore, atEnd, submitting, draft, onStep])
+
   function step(direction) {
-    if (!onStep || index < 0 || submitting || index + direction < 0 || index + direction >= total) return
+    if (!onStep || index < 0 || submitting || index + direction < 0 || (index + direction >= total && !canContinue)) return
+    if (direction > 0 && canContinue) {
+      setWaiting(!draft.trim())
+      if (!loadingMore) onContinue()
+      return
+    }
     if (!draft.trim() || window.confirm('切换作品会丢弃未发送的评论，继续吗？')) onStep(direction)
   }
 
@@ -120,7 +135,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     return () => {
       document.removeEventListener('keydown', handleKey)
       document.body.style.overflow = previousOverflow
-      if (opener && typeof opener.focus === 'function') opener.focus()
+      if (opener && typeof opener.focus === 'function') opener.focus({ preventScroll: true })
     }
   }, [onClose])
 
@@ -179,12 +194,13 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       >
         <div className="pf-sheet-head">
           <span className="pf-sheet-eyebrow">作品详情</span>
-          {index >= 0 && total > 1 && (
+          {index >= 0 && (total > 1 || canContinue) && (
             <div className="pf-step">
-              <span>{index + 1} / {total}</span>
+              <span role="status">{canContinue && loadingMore ? '加载中…' :
+                canContinue && pageFailed ? '点击 ↓ 重试' : (index + 1) + ' / ' + total}</span>
               {[-1, 1].map(direction => (
                 <button key={direction} type="button" className="pf-icon-btn"
-                  disabled={submitting || index + direction < 0 || index + direction >= total}
+                  disabled={submitting || index + direction < 0 || (index + direction >= total && !canContinue)}
                   aria-label={direction < 0 ? '上一条' : '下一条'}
                   title={direction < 0 ? '上一条 ↑' : '下一条 ↓'}
                   onClick={() => step(direction)}>

@@ -41,9 +41,28 @@ export function clearFeedProgress(owner, scene) {
   if (!storage || !key) return
   try {
     storage.removeItem(key)
+    storage.removeItem(key + '.y')
   } catch {
     // 存储不可写时无需处理：下次恢复读不到数据会自然回到第一页。
   }
+}
+
+// 只存位置，不在滚动时反复序列化整个列表。
+export function saveFeedOffset(owner, scene, offset) {
+  const key = storageKey(owner, scene)
+  if (!key || !Number.isFinite(offset)) return
+  try {
+    getStorage()?.setItem(key + '.y', String(Math.max(0, Math.round(offset))))
+  } catch { /* 禁用存储时仍可浏览 */ }
+}
+
+export function loadFeedOffset(owner, scene) {
+  const key = storageKey(owner, scene)
+  if (!key) return 0
+  try {
+    const y = Number(getStorage()?.getItem(key + '.y'))
+    return Number.isSafeInteger(y) && y > 0 ? y : 0
+  } catch { return 0 }
 }
 
 // 登出时仅删除本应用的 Feed 缓存，不清空其他 sessionStorage 数据。

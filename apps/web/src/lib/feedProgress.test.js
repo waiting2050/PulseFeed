@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import {
+  loadFeedOffset, saveFeedOffset,
   clearAllFeedProgress,
   clearFeedProgress,
   feedCacheOwner,
@@ -73,4 +74,18 @@ test('account mismatch inside stored record is rejected', () => {
     owner: '51', scene: 'latest', version: 2, ...progress,
   }))
   assert.equal(loadFeedProgress('42', 'latest'), null)
+})
+
+test('scroll offsets are scoped, validated and cleared with the timeline', () => {
+  saveFeedOffset('42', 'hot', 765.8)
+  assert.equal(loadFeedOffset('42', 'hot'), 766)
+  assert.equal(loadFeedOffset('42', 'latest'), 0)
+  assert.equal(loadFeedOffset('51', 'hot'), 0)
+  clearFeedProgress('42', 'hot')
+  assert.equal(loadFeedOffset('42', 'hot'), 0)
+  saveFeedOffset('42', 'hot', -30)
+  assert.equal(loadFeedOffset('42', 'hot'), 0)
+  saveFeedOffset('42', 'latest', 400)
+  clearAllFeedProgress()
+  assert.equal(loadFeedOffset('42', 'latest'), 0)
 })
