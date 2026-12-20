@@ -717,11 +717,18 @@ func TestMultipartInitValidation(t *testing.T) {
 		t.Fatalf("超限期望 400，实际 %d", recorder.Code)
 	}
 
-	// 复用：同文件名同大小命中 pending 会话。
-	first := startMultipartSession(t, engine, "reuse.mp4", 8)
+	// 复用要求相同的文件摘要。
+	digest := strings.Repeat("a", 64)
+	created := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart", map[string]any{
+		"filename": "reuse.mp4", "kind": "video", "size": 8, "sha256": digest,
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("init: %d %s", created.Code, created.Body.String())
+	}
+	_, _, first := decodeMultipartEnvelope(t, created)
 	reuseID, _ := first["upload_id"].(string)
 	second := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart", map[string]any{
-		"filename": "reuse.mp4", "kind": "video", "size": 8,
+		"filename": "reuse.mp4", "kind": "video", "size": 8, "sha256": digest,
 	})
 	if second.Code != http.StatusOK {
 		t.Fatalf("复用期望 200，实际 %d，body=%s", second.Code, second.Body.String())
@@ -1014,5 +1021,30 @@ func TestCancelIsIdempotent(t *testing.T) {
 	}
 	if recorder := doMultipartJSON(t, engine, http.MethodDelete, "/api/uploads/multipart/not-exist", nil); recorder.Code != http.StatusNotFound {
 		t.Fatalf("不存在会话期望 404，实际 %d", recorder.Code)
+	}
+}
+
+func TestInitDoesNotMixSameNameAndSize(t *testing.T) {
+	for _, digest := range []string{"", strings.Repeat("b", 64)} {
+		repo := newFakeUploadRepo()
+		handler, _ := newMultipartTestHandler(t, repo, 4)
+		engine := newMultipartTestEngine(t, handler, 1)
+		start := func(hash string) string {
+			rec := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart", map[string]any{
+				"filename": "same.mp4", "kind": "video", "size": 8, "sha256": hash,
+			})
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("expected a fresh session: %d %s", rec.Code, rec.Body.String())
+			}
+			_, _, data := decodeMultipartEnvelope(t, rec)
+			return data["upload_id"].(string)
+		}
+		first := strings.Repeat("a", 64)
+		if digest == "" {
+			first = ""
+		}
+		if start(first) == start(digest) {
+			t.Fatal("different or unknown content reused an upload")
+		}
 	}
 }

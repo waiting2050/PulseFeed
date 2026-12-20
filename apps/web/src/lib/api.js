@@ -1,5 +1,5 @@
 // api.js 收口所有 HTTP 访问：统一信封解析、Bearer 注入、幂等键、401 单飞刷新与挂起重放。
-import { clearAllFeedProgress } from './feedProgress.js'
+import { clearAllFeedProgress, feedCacheOwner } from './feedProgress.js'
 
 const ACCESS_KEY = 'pulsefeed.token'
 const REFRESH_KEY = 'pulsefeed.refresh'
@@ -205,15 +205,28 @@ const MULTIPART_THRESHOLD_BYTES = 16 * 1024 * 1024
 const PART_RETRY_DELAYS = [400, 1200]
 const COMPLETE_POLL_INTERVAL_MS = 2000
 const COMPLETE_POLL_MAX = 15
-const UPLOAD_RECORD_PREFIX = 'pf:upload:'
-
-// uploadFingerprint 以文件名、大小与最后修改时间标识同一份本地文件，支撑刷新后续传。
-function uploadFingerprint(file) {
-  return `${file.name}:${file.size}:${file.lastModified}`
+// A private browser cache key, not the whole-file sha256 accepted by the API.
+// Read bounded blocks so resuming a large video never needs a full-file buffer.
+async function uploadRecordKey(file, signal, epoch) {
+  const owner = feedCacheOwner(accessToken)
+  if (!owner || !globalThis.crypto?.subtle) return null
+  try { if (!globalThis.sessionStorage) return null } catch { return null }
+  const blockSize = 4 * 1024 * 1024
+  const hashes = new Uint8Array(Math.ceil(file.size / blockSize) * 32)
+  for (let offset = 0; offset < file.size; offset += blockSize) {
+    checkEpoch(epoch)
+    if (signal?.aborted) throw new ApiError('上传已取消')
+    const bytes = await file.slice(offset, offset + blockSize).arrayBuffer()
+    const hash = await crypto.subtle.digest('SHA-256', bytes)
+    hashes.set(new Uint8Array(hash), offset / blockSize * 32)
+  }
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', hashes))
+  const fingerprint = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `pf:upload:v2:${owner}:${file.size}:${fingerprint}:${file.name}`
 }
 
 function readUploadRecord(key) {
-  if (typeof sessionStorage === 'undefined') return null
+  if (!key) return null
   try {
     const raw = sessionStorage.getItem(key)
     return raw ? JSON.parse(raw) : null
@@ -223,7 +236,7 @@ function readUploadRecord(key) {
 }
 
 function writeUploadRecord(key, record) {
-  if (typeof sessionStorage === 'undefined') return
+  if (!key) return
   try {
     sessionStorage.setItem(key, JSON.stringify(record))
   } catch {
@@ -232,7 +245,7 @@ function writeUploadRecord(key, record) {
 }
 
 function clearUploadRecord(key) {
-  if (typeof sessionStorage === 'undefined') return
+  if (!key) return
   try {
     sessionStorage.removeItem(key)
   } catch {
@@ -330,7 +343,7 @@ async function putPartWithRetry(uploadId, partNumber, blob, signal) {
 }
 
 // uploadMissingParts 按 init/GET 返回的已传分片集合补传缺口，进度按实际 size 累加。
-async function uploadMissingParts(state, storageKey, { file, onProgress, signal }) {
+async function uploadMissingParts(state, storageKey, { file, onProgress, signal, epoch }) {
   const total = file.size
   const chunkSize = Number(state.chunk_size)
   const totalParts = Number(state.total_parts)
@@ -346,7 +359,7 @@ async function uploadMissingParts(state, storageKey, { file, onProgress, signal 
     if (uploaded.has(number)) continue
     const start = (number - 1) * chunkSize
     const end = Math.min(start + chunkSize, total)
-    const epoch = sessionEpoch
+    checkEpoch(epoch)
     const part = await putPartWithRetry(uploadId, number, file.slice(start, end), signal)
     checkEpoch(epoch)
     uploaded.add(number)
@@ -365,9 +378,10 @@ async function uploadMissingParts(state, storageKey, { file, onProgress, signal 
 }
 
 // pollCompleted 对应 409 upload_merging：每 2s 轮询 GET，最多 15 次（30s）。
-async function pollCompleted(uploadId, storageKey, signal) {
+async function pollCompleted(uploadId, storageKey, signal, epoch) {
   for (let index = 0; index < COMPLETE_POLL_MAX; index += 1) {
     await wait(COMPLETE_POLL_INTERVAL_MS, signal)
+    checkEpoch(epoch)
     const state = await request(`/uploads/multipart/${uploadId}`, { signal })
     if (state.status === 'completed') {
       clearUploadRecord(storageKey)
@@ -383,9 +397,10 @@ async function pollCompleted(uploadId, storageKey, signal) {
 
 // completeUpload 调用 complete，并按 data.reason 分流：merging 轮询、缺片补传、终态失败。
 async function completeUpload(uploadId, storageKey, options) {
-  const { file, onProgress, signal } = options
+  const { signal, epoch } = options
   for (let round = 0; round < 2; round += 1) {
     try {
+      checkEpoch(epoch)
       const result = await request(`/uploads/multipart/${uploadId}/complete`, {
         method: 'POST',
         body: {},
@@ -395,7 +410,7 @@ async function completeUpload(uploadId, storageKey, options) {
       return result
     } catch (err) {
       if (isConflictReason(err, 'upload_merging')) {
-        return pollCompleted(uploadId, storageKey, signal)
+        return pollCompleted(uploadId, storageKey, signal, epoch)
       }
       if (isConflictReason(err, 'upload_parts_incomplete')) {
         const state = await request(`/uploads/multipart/${uploadId}`, { signal })
@@ -407,7 +422,7 @@ async function completeUpload(uploadId, storageKey, options) {
           clearUploadRecord(storageKey)
           throw new ApiError('上传会话已结束，请重新选择文件')
         }
-        await uploadMissingParts(state, storageKey, { file, onProgress, signal })
+        await uploadMissingParts(state, storageKey, options)
         continue
       }
       if (isConflictReason(err, 'upload_terminal_state')) {
@@ -448,7 +463,7 @@ async function runMultipartUpload(file, storageKey, options) {
   }
 
   if (state.status === 'merging') {
-    return pollCompleted(state.upload_id, storageKey, options.signal)
+    return pollCompleted(state.upload_id, storageKey, options.signal, options.epoch)
   }
   if (state.status !== 'pending') {
     clearUploadRecord(storageKey)
@@ -465,10 +480,12 @@ async function uploadVideo(file, { onProgress, signal } = {}) {
   if (!file || file.size <= MULTIPART_THRESHOLD_BYTES) {
     return uploadSingle(file, FILE_KIND)
   }
-  const storageKey = `${UPLOAD_RECORD_PREFIX}${uploadFingerprint(file)}`
+  const epoch = sessionEpoch
+  const storageKey = await uploadRecordKey(file, signal, epoch)
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await runMultipartUpload(file, storageKey, { file, onProgress, signal })
+      checkEpoch(epoch)
+      return await runMultipartUpload(file, storageKey, { file, onProgress, signal, epoch })
     } catch (err) {
       // 400/403 属终态失败，清理本地上传记录，避免下次选中同一文件时误续传。
       if (err instanceof ApiError && (err.code === 400 || err.code === 403)) {

@@ -91,3 +91,55 @@ for (const scenario of ['logout', 'replacement', 'late rejection']) {
     await assert.rejects(upload, { code: 40103 })
   })
 }
+
+test('resume only the same bytes for the same owner, including after returning to the original account', async t => {
+  const records = new Map()
+  let owner = 17
+  const storage = {
+    getItem: key => records.get(key),
+    setItem: (key, value) => records.set(key, value),
+    removeItem: key => records.delete(key),
+  }
+  const local = {
+    getItem: key => key === 'pulsefeed.token' ? 't.' + btoa(JSON.stringify({ sub: String(owner) })) + '.t' : null,
+    removeItem() {},
+  }
+  for (const [name, value] of Object.entries({ localStorage: local, sessionStorage: storage })) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { configurable: true, value })
+    t.after(() => {
+      if (old) Object.defineProperty(globalThis, name, old)
+      else delete globalThis[name]
+    })
+  }
+  const { api, hydrateToken, clearSession } = await import('./api.js?upload-resume')
+  const size = 16 * 1024 * 1024 + 1
+  const file = last => new File([new Uint8Array(size - 1), last], 'same.mp4', { lastModified: 7 })
+  const calls = []
+  let issued = 0
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    calls.push([owner, options.method, path])
+    if (path.endsWith('/multipart')) {
+      const data = { status: 'pending', upload_id: 'id' + ++issued, total_parts: 1, chunk_size: size }
+      return Response.json({ code: 0, data })
+    }
+    if (path.includes('/parts/')) return Response.json({ code: 422, message: 'interrupted' }, { status: 422 })
+    return Response.json({ code: 0, data: { status: 'completed', url: '/done.mp4' } })
+  })
+  for (const [user, last] of [[17, 'a'], [23, 'a'], [17, 'b']]) {
+    owner = user
+    hydrateToken()
+    await assert.rejects(api.uploadVideo(file(last)), /interrupted/)
+    clearSession()
+  }
+  assert.equal(issued, 3)
+  assert.equal(calls.filter(([, method]) => method === 'GET').length, 0)
+  hydrateToken()
+  assert.equal((await api.uploadVideo(file('a'))).url, '/done.mp4')
+  assert.equal(calls.at(-1)[2], '/api/uploads/multipart/id1')
+  const count = calls.length
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(api.uploadVideo(file('a'), { signal: controller.signal }), /取消/)
+  assert.equal(calls.length, count)
+})
