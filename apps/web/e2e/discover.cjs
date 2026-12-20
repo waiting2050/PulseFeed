@@ -58,11 +58,7 @@ async function check(browser, width) {
   await like.click({ trial: true })
   await page.mouse.move(0, 0)
   await page.waitForTimeout(250) // Let hover overlays fade before taking the preview.
-  const shot = await page.screenshot({ path: 'previews/feed-' + width + '.jpg', type: 'jpeg', quality: 89 })
-  if (process.argv.includes('--print-preview') && [1440, 390].includes(width)) {
-    // Only the built-in public fixture is rendered here.
-    for (const part of shot.toString('base64').match(/.{1,4096}/g)) console.log('Preview-' + width + ' ' + part)
-  }
+  await page.screenshot({ path: 'previews/feed-' + width + '.jpg', type: 'jpeg', quality: 89 })
   const layout = page.getByRole('button', { name: '首条大图' })
   await layout.click()
   await lead.waitFor({ state: 'hidden' })
@@ -101,10 +97,7 @@ async function run() {
     const cover = await browser.newPage({ viewport: { width: 1680, height: 658 } })
     await cover.goto(require('node:url').pathToFileURL(resolve('e2e/cover.html')).href)
     assert.ok(await cover.evaluate(() => [...document.images].every(i => i.naturalWidth)))
-    const banner = await cover.screenshot({ path: 'previews/cover.jpg', type: 'jpeg', quality: 93 })
-    if (process.argv.includes('--print-preview')) {
-      for (const part of banner.toString('base64').match(/.{1,4096}/g)) console.log('Preview-1680 ' + part)
-    }
+    await cover.screenshot({ path: 'previews/cover.jpg', type: 'jpeg', quality: 93 })
   } finally {
     await browser?.close()
     server.httpServer.close()
