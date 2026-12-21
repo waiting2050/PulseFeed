@@ -342,6 +342,8 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 
 ## 详细文档
 
+在仓库根目录运行 `node --test scripts/docs.test.mjs`，可离线检查 README 的本地文件、页内导航和接口清单。接口检查比对路由方法与路径，字段和鉴权仍需单独核对。
+
 - [性能对照、长测与监控告警](docs/feed-performance.md)
 - [部署验证与故障恢复](docs/deployment-validation.md)
 - [优化优先级和验收记录](docs/optimization-plan.md)
