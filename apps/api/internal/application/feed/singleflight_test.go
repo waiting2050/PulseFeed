@@ -54,6 +54,59 @@ func (c *sfCache) SetPageEmpty(_ context.Context, digest string) {
 
 func (c *sfCache) FeedVersion(context.Context) (string, error) { return "", nil }
 
+type blockedHitCache struct {
+	*sfCache
+	reads   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *blockedHitCache) GetPage(ctx context.Context, _ string) ([]*domfeed.FeedEntry, bool, error) {
+	if c.reads.Add(1) == 1 {
+		close(c.started)
+	}
+	select {
+	case <-c.release:
+		return []*domfeed.FeedEntry{{ClipID: 71}}, true, nil
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+}
+
+func TestConcurrentHitsShareReadAndAllowCancellation(t *testing.T) {
+	c := &blockedHitCache{sfCache: newSFCache(), started: make(chan struct{}), release: make(chan struct{})}
+	strategy := newSFStrategy(&Page{})
+	svc := newSFService(c.sfCache, strategy, 3*time.Second)
+	svc.cache = c
+	load := func(ctx context.Context) error {
+		page, err := svc.loadFeedPage(ctx, strategy, &FeedRequest{Limit: 1}, nil, 2)
+		if err == nil && (len(page.Entries) != 1 || page.Entries[0].ClipID != 71) {
+			return errors.New("wrong cache entry")
+		}
+		return err
+	}
+	first := make(chan error, 1)
+	go func() { first <- load(context.Background()) }()
+	select {
+	case <-c.started:
+	case <-time.After(time.Second):
+		t.Fatal("cache read not started")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := load(ctx)
+	close(c.release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting client: %v", err)
+	}
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if c.reads.Load() != 1 || strategy.loads.Load() != 0 {
+		t.Fatalf("reads=%d loads=%d", c.reads.Load(), strategy.loads.Load())
+	}
+}
+
 // sfStrategy 是可控阻塞的 latest 策略：started 在首次 Load 时通知，unblock 关闭后返回。
 type sfStrategy struct {
 	started chan struct{}

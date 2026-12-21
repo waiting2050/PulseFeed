@@ -63,13 +63,14 @@ func (r *concurrentFeedRepo) viewerCallCount() int {
 // shared=true 时每次返回同一切片与条目对象，模拟跨请求共享缓存对象；
 // shared=false 时按摘要存取独立副本，用于验证 singleflight 合并后的回填与命中。
 type concurrentPageCache struct {
-	mu       sync.Mutex
-	shared   bool
-	preset   []*domfeed.FeedEntry
-	pages    map[string][]*domfeed.FeedEntry
-	getCalls int
-	hitCalls int
-	setCalls int
+	mu           sync.Mutex
+	shared       bool
+	preset       []*domfeed.FeedEntry
+	pages        map[string][]*domfeed.FeedEntry
+	getCalls     int
+	versionCalls int
+	hitCalls     int
+	setCalls     int
 }
 
 // newConcurrentPageCache 构造并发页缓存；preset 仅在 shared 模式下生效。
@@ -118,6 +119,9 @@ func (c *concurrentPageCache) SetPageEmpty(_ context.Context, digest string) {
 
 // FeedVersion 返回固定版本号，保证并发用例共享同一摘要。
 func (c *concurrentPageCache) FeedVersion(_ context.Context) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.versionCalls++
 	return "", nil
 }
 
@@ -189,8 +193,11 @@ func TestFeedPageCacheSingleflightMergesConcurrentMisses(t *testing.T) {
 	if repo.profileCalls != 0 {
 		t.Fatalf("最新流无需单独查询作者资料, 实际 %d 次", repo.profileCalls)
 	}
-	if cache.getCalls < goroutines {
-		t.Fatalf("页缓存读取 = %d 次, 期望至少 %d 次（每个请求先查缓存）", cache.getCalls, goroutines)
+	if cache.versionCalls != goroutines {
+		t.Fatalf("每个请求都应校验版本，实际 %d 次", cache.versionCalls)
+	}
+	if cache.getCalls < 1 || cache.getCalls > goroutines || cache.hitCalls != cache.getCalls-1 {
+		t.Fatalf("应只有首次读页未命中，读取 %d 次，命中 %d 次", cache.getCalls, cache.hitCalls)
 	}
 	if len(first.Items) != 2 || !first.HasMore || first.NextCursor == "" {
 		t.Fatalf("分页结果不正确: %+v", first)

@@ -1,0 +1,58 @@
+groups:
+  - name: pulsefeed
+    rules:
+      - alert: PulseFeedTargetDown
+        expr: up{job=~"pulsefeed-(api|worker)"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: '{{ $labels.job }} 无法抓取指标，请检查容器和网络'
+      - alert: PulseFeedHTTPFailures
+        expr: |
+          (sum(rate(pulsefeed_http_requests_total{status=~"5.."}[5m]))
+           / sum(rate(pulsefeed_http_requests_total[5m])) > 0.01)
+          and sum(increase(pulsefeed_http_requests_total[5m])) >= 100
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'HTTP 5xx 比例持续超过 1%，请检查 API 和依赖日志'
+      - alert: PulseFeedSlowReads
+        expr: |
+          (sum by (scene) (rate(pulsefeed_feed_request_duration_seconds_bucket{le="0.5"}[5m]))
+           / sum by (scene) (rate(pulsefeed_feed_request_duration_seconds_count[5m])) < 0.95)
+          and on (scene) sum by (scene) (increase(pulsefeed_feed_request_duration_seconds_count[5m])) >= 100
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.scene }} 超过 5% 的服务端读取慢于 500 毫秒'
+      - alert: PulseFeedDBPoolPressure
+        expr: |
+          go_sql_in_use_connections{db_name="pulsefeed"}
+          / (go_sql_max_open_connections{db_name="pulsefeed"} > 0) > 0.9
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.job }} 数据库连接池占用持续超过 90%'
+      - alert: PulseFeedOutboxDelayed
+        expr: pulsefeed_outbox_overdue_seconds > 60
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Outbox 有逾期超过 60 秒的待投递事件，请检查 Relay 和 RabbitMQ'
+      - alert: PulseFeedOutboxProbeFailed
+        expr: pulsefeed_outbox_overdue_seconds < 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Outbox 查询失败，请检查 Worker 的数据库连接'
+      - alert: PulseFeedCacheErrors
+        expr: sum(increase(pulsefeed_feed_cache_events_total{result=~".*error"}[5m])) >= 10
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: '最近五分钟 Feed 缓存错误达到 10 次，请检查 Redis 和数据库回源量'
+      - alert: PulseFeedDeadLetters
+        expr: sum by (queue) (increase(pulsefeed_dlq_messages_total[5m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: '{{ $labels.queue }} 出现新增死信，请检查归档原因后再重放'

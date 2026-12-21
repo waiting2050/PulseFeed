@@ -1,6 +1,6 @@
 # PulseFeed 优化与验收
 
-最新一轮见[部署回滚、故障恢复、HTTP 压测与推荐评估](deployment-validation.md)。
+最新一轮见[Feed 延迟、监控与稳定性验证](feed-performance.md)。上一轮记录了[部署回滚、故障恢复、HTTP 压测与推荐评估](deployment-validation.md)。
 
 本轮基于 main 的 71a2a44，保留主分支现有的上传恢复、前端连续播放、消息恢复和最新流查询实现。下表记录本分支的改动及验收边界。
 
