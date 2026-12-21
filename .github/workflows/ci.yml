@@ -4,6 +4,7 @@ name: CI
 on:
   push:
     paths:
+      - 'scripts/bench-feed*.mjs'
       - 'apps/api/**'
       - 'apps/web/**'
       - 'scripts/seed-demo*.mjs'
@@ -12,6 +13,7 @@ on:
       - '.github/workflows/**'
   pull_request:
     paths:
+      - 'scripts/bench-feed*.mjs'
       - 'apps/api/**'
       - 'apps/web/**'
       - 'scripts/seed-demo*.mjs'
@@ -97,8 +99,8 @@ jobs:
       - name: web unit tests
         run: npm test
 
-      - name: Check local demo script against HTTP fixtures
-        run: node --test ../../scripts/seed-demo.test.mjs
+      - name: Check local demo and benchmark against HTTP fixtures
+        run: node --test ../../scripts/seed-demo.test.mjs ../../scripts/bench-feed.test.mjs
 
       - name: build
         run: npm run build
