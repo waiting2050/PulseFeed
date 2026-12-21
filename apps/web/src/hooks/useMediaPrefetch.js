@@ -1,6 +1,7 @@
 // useMediaPrefetch.js 在 Feed 首屏数据就绪后，按服务端预加载配置预热后续内容的封面与视频元信息。
 // 预取只发请求不渲染、失败静默；并发上限 3，场景切换或离开页面时通过 AbortController 统一取消。
 import { useEffect } from 'react'
+import { conserveData } from '../lib/mediaPolicy.js'
 import { api } from '../lib/api.js'
 
 const CONCURRENCY = 3
@@ -51,8 +52,7 @@ function prefetchVideo(url, signal) {
 // deps 用于控制取消时机（例如场景或首屏数据变化），hook 内部不读取 deps。
 export default function useMediaPrefetch(enabled, deps = []) {
   useEffect(() => {
-    const connection = navigator.connection
-    if (!enabled || connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return undefined
+    if (!enabled || conserveData()) return undefined
 
     const controller = new AbortController()
     const { signal } = controller

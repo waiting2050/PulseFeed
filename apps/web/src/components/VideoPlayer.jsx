@@ -1,6 +1,7 @@
 // VideoPlayer.jsx 提供播放器：播放/暂停、静音、可拖动进度与全屏；样式沿用 tokens，不引入皮肤库。
 // 播放期间按会话采集首帧耗时、卡顿次数、播放时长与完播状态，结束/卸载时用既有 QoS 接口上报一次。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { conserveData } from '../lib/mediaPolicy.js'
 import Icon from './Icon.jsx'
 import { api, getCachedPlaybackConfig, loadPlaybackConfig } from '../lib/api.js'
 
@@ -273,7 +274,7 @@ export default function VideoPlayer({
         src={src}
         poster={poster || undefined}
         playsInline
-        preload="metadata"
+        preload={variant === 'card' && conserveData() ? 'none' : 'metadata'}
         onClick={togglePlay}
         onPlay={handlePlay}
         onPlaying={handlePlaying}

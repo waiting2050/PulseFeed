@@ -117,7 +117,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq fonts-noto-cjk
           npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
-          NODE_PATH="$RUNNER_TEMP/browser/node_modules" node e2e/discover.cjs
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          node e2e/discover.cjs
+          node e2e/media.cjs
 
       - uses: actions/upload-artifact@v4
         if: always()

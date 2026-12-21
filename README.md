@@ -326,7 +326,7 @@ npm run test
 npm run build
 ```
 
-[CI 配置](.github/workflows/ci.yml) 对后端执行格式检查、构建、vet 和默认测试。Web 运行 Node 单测、演示脚本测试和生产构建。PR 与 main 还会用 Chrome 检查 320、390、768、1440 四种宽度的发现页。运行产物 `discovery-previews` 包含界面截图和封面。
+[CI 配置](.github/workflows/ci.yml) 对后端执行格式检查、构建、vet 和默认测试。Web 运行 Node 单测、演示脚本测试和生产构建。PR 与 main 还会用 Chrome 检查 320、390、768、1440 四种宽度的发现页。[媒体加载测试](docs/web-validation.md#卡片加载和播放首帧) 核对省流量与 2G 模式下点击前的视频请求数和点击后的播放首帧。运行产物 `discovery-previews` 包含界面截图和封面。
 
 PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，运行带 `integration` 标签的集成测试，并对 Feed、缓存、互动和 MQ 运行 `go test -race`。分支上的默认 Go 测试不包含这组验证。
 
@@ -338,7 +338,7 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 - 互动异步写入存在一致性窗口。[对账回归](docs/delivery-rehearsal.md#repair) 覆盖并发写入和读取失败，仍需验证长时间积压的恢复表现。
 - 推荐是轻量文本向量基线，不是训练过的深度推荐模型。
 - 媒体本地存储与多实例部署需要共享存储方案；K8s 清单未经集群级验证。
-- 浏览器演练包含登录、播放、收藏和移动端发布。模拟接口测试覆盖评论分页、失败重试与草稿保护。真实服务下的发评与回复仍需端到端验证。
+- 浏览器演练包含登录、播放、收藏和移动端发布。模拟接口测试覆盖评论分页、失败重试与草稿保护。[隔离 Compose 演练](.github/workflows/rehearse.yml) 还会在桌面与手机宽度下发表真实评论、回复并刷新核对。
 
 ## 详细文档
 
