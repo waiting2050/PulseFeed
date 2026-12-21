@@ -313,18 +313,12 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 		viewerID = 0
 	}
 	digest := pageDigest(scene, viewerID, domfeed.EncodeCursor(cursor), count-1, version)
-	entries, ok, err := s.cache.GetPage(ctx, digest)
-	if err != nil {
-		// 缓存故障与未命中区分：直接回源且不回填，避免把故障期结果写进缓存。
-		log.Printf("warning: 读取 feed 页缓存失败，回源 DB 且跳过回填: %v", err)
-		s.observeCache("error")
-		return strategy.Load(ctx, req, cursor, count)
+	// 版本仍逐请求校验。同一版本的并发请求共享 Redis 读取和 JSON 解码，
+	// 每位读者的互动与关注状态在共享执行结束后单独组装。
+	type pageRead struct {
+		page        *Page
+		cacheResult string
 	}
-	if ok {
-		s.observeCache("hit")
-		return &Page{Entries: entries}, nil
-	}
-	s.observeCache("miss")
 
 	// 共享执行绑定在执行侧自有 ctx 上，而不是首个请求的 ctx：首个请求断连时
 	// 不能把 context.Canceled 广播给所有健康等待者。执行上限由 feed.shared_load_timeout
@@ -334,19 +328,18 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 		execCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.sharedLoadTimeout)
 		defer cancel()
 
-		// 单飞窗口内二次读缓存：等待期间可能已有并发请求回填。
-		cacheFault := false
+		outcome := "miss"
 		if entries, ok, err := s.cache.GetPage(execCtx, digest); err != nil {
 			log.Printf("warning: 读取 feed 页缓存失败，回源 DB 且跳过回填: %v", err)
-			cacheFault = true
+			outcome = "error"
 		} else if ok {
-			return &Page{Entries: entries}, nil
+			return pageRead{&Page{Entries: entries}, "hit"}, nil
 		}
 		page, err := strategy.Load(execCtx, req, cursor, count)
 		if err != nil {
-			return nil, err
+			return pageRead{nil, outcome}, err
 		}
-		if !cacheFault {
+		if outcome == "miss" {
 			// 空页写短 TTL 负标记而不是普通页：既吸收同一 key 的连续重放，
 			// 又避免空结论按翻页 TTL 挡住之后发布的新内容。
 			if len(page.Entries) == 0 {
@@ -355,7 +348,7 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 				s.cache.SetPage(execCtx, digest, page.Entries, cursor == nil)
 			}
 		}
-		return page, nil
+		return pageRead{page, outcome}, nil
 	})
 
 	select {
@@ -363,10 +356,9 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 		// 等待者自己断连：立即退出，不阻塞在共享执行上；其他等待者不受影响。
 		return nil, ctx.Err()
 	case result := <-shared:
-		if result.Err != nil {
-			return nil, result.Err
-		}
-		return result.Val.(*Page), nil
+		read := result.Val.(pageRead)
+		s.observeCache(read.cacheResult)
+		return read.page, result.Err
 	}
 }
 
@@ -514,6 +506,14 @@ func (s *Service) assembleFeedEntries(ctx context.Context, scene domfeed.Scene, 
 			item.Viewer = *state
 		}
 		items[i] = &item
+	}
+	// 只修改本请求的副本，不能把个人状态写回共享页。
+	if recent, ok := s.cache.(interface {
+		OverlayRecentActions(context.Context, int64, []*domfeed.FeedEntry) error
+	}); ok && viewerID > 0 && s.cache.Enabled() {
+		if err := recent.OverlayRecentActions(ctx, viewerID, items); err != nil {
+			s.observeCache("error")
+		}
 	}
 	return items, nil
 }

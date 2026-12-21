@@ -1,0 +1,90 @@
+rule_files: [pulsefeed.rules.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'up{job="pulsefeed-api"}'
+        values: '0x6 1x8'
+      - series: 'pulsefeed_http_requests_total{status="500"}'
+        values: '0+5x6 30x8'
+      - series: 'pulsefeed_http_requests_total{status="200"}'
+        values: '0+95x14'
+      - series: 'pulsefeed_feed_request_duration_seconds_count{scene="latest"}'
+        values: '0+100x14'
+      - series: 'pulsefeed_feed_request_duration_seconds_bucket{scene="latest",le="0.5"}'
+        values: '0+80x6 580+100x7'
+      - series: 'go_sql_max_open_connections{job="pulsefeed-worker",db_name="pulsefeed"}'
+        values: '50x14'
+      - series: 'go_sql_in_use_connections{job="pulsefeed-worker",db_name="pulsefeed"}'
+        values: '49x6 0x8'
+      - series: 'pulsefeed_outbox_overdue_seconds{job="pulsefeed-worker"}'
+        values: '90x6 -1x2 0x5'
+      - series: 'pulsefeed_feed_cache_events_total{result="error"}'
+        values: '0+5x6 30x8'
+      - series: 'pulsefeed_dlq_messages_total{queue="clip"}'
+        values: '0+1x6 6x8'
+    alert_rule_test:
+      - alertname: PulseFeedTargetDown
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical, job: pulsefeed-api}
+            exp_annotations: {summary: 'pulsefeed-api 无法抓取指标，请检查容器和网络'}
+      - alertname: PulseFeedTargetDown
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedHTTPFailures
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: 'HTTP 5xx 比例持续超过 1%，请检查 API 和依赖日志'}
+      - alertname: PulseFeedHTTPFailures
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedSlowReads
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, scene: latest}
+            exp_annotations: {summary: 'latest 超过 5% 的服务端读取慢于 500 毫秒'}
+      - alertname: PulseFeedSlowReads
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedDBPoolPressure
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, job: pulsefeed-worker, db_name: pulsefeed}
+            exp_annotations: {summary: 'pulsefeed-worker 数据库连接池占用持续超过 90%'}
+      - alertname: PulseFeedDBPoolPressure
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedOutboxDelayed
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical, job: pulsefeed-worker}
+            exp_annotations: {summary: 'Outbox 有逾期超过 60 秒的待投递事件，请检查 Relay 和 RabbitMQ'}
+      - alertname: PulseFeedOutboxDelayed
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedOutboxProbeFailed
+        eval_time: 8m
+        exp_alerts:
+          - exp_labels: {severity: warning, job: pulsefeed-worker}
+            exp_annotations: {summary: 'Outbox 查询失败，请检查 Worker 的数据库连接'}
+      - alertname: PulseFeedOutboxProbeFailed
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedCacheErrors
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: '最近五分钟 Feed 缓存错误达到 10 次，请检查 Redis 和数据库回源量'}
+      - alertname: PulseFeedCacheErrors
+        eval_time: 14m
+        exp_alerts: []
+      - alertname: PulseFeedDeadLetters
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, queue: clip}
+            exp_annotations: {summary: 'clip 出现新增死信，请检查归档原因后再重放'}
+      - alertname: PulseFeedDeadLetters
+        eval_time: 14m
+        exp_alerts: []

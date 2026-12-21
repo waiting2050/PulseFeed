@@ -34,6 +34,20 @@ func NewEventModel(eventID, topic string, payload []byte, nextAttemptAt time.Tim
 	}
 }
 
+// OldestDueDelay 使用 idx_outbox_dispatch 的第一个到期时间，避免扫描积压事件正文。
+func (r *Repository) OldestDueDelay(ctx context.Context) (time.Duration, error) {
+	now := time.Now()
+	var first struct{ NextAttemptAt time.Time }
+	res := r.db.WithContext(ctx).Model(&EventModel{}).
+		Select("next_attempt_at").
+		Where("status = ? AND next_attempt_at <= ?", StatusPending, now).
+		Order("next_attempt_at").Limit(1).Scan(&first)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return 0, res.Error
+	}
+	return now.Sub(first.NextAttemptAt), nil
+}
+
 // ListPending 按写入顺序读取已到重试时间的待投递事件，保证同一业务的事件按序投递。
 func (r *Repository) ListPending(ctx context.Context, now time.Time, limit int) ([]appoutbox.Event, error) {
 	var models []EventModel

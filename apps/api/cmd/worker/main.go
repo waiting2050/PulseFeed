@@ -99,7 +99,9 @@ func main() {
 
 	// 事务性 outbox relay：把与 clip 同事务落库的事件经 publisher confirm 投递到 broker，
 	// 投递失败按退避重试；重复投递由下游的 event_id 幂等写保证不产生重复业务效果。
-	outboxRelay := appoutbox.NewRelay(infraoutbox.New(gormDB), mqClient, map[string]appoutbox.Route{
+	outboxRepo := infraoutbox.New(gormDB)
+	workerMetrics.RegisterOutbox(outboxRepo.OldestDueDelay)
+	outboxRelay := appoutbox.NewRelay(outboxRepo, mqClient, map[string]appoutbox.Route{
 		appclip.TopicClipPublished: {
 			Exchange:   cfg.RabbitMQ.ClipExchange,
 			RoutingKey: cfg.RabbitMQ.ClipPublishedRouting,

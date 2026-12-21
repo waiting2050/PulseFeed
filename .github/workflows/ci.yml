@@ -4,6 +4,8 @@ name: CI
 on:
   push:
     paths:
+      - 'apps/monitoring/**'
+      - 'scripts/soak-feed.mjs'
       - 'scripts/bench-feed*.mjs'
       - 'apps/api/**'
       - 'apps/web/**'
@@ -13,6 +15,8 @@ on:
       - '.github/workflows/**'
   pull_request:
     paths:
+      - 'apps/monitoring/**'
+      - 'scripts/soak-feed.mjs'
       - 'scripts/bench-feed*.mjs'
       - 'apps/api/**'
       - 'apps/web/**'
@@ -100,7 +104,9 @@ jobs:
         run: npm test
 
       - name: Check local demo and benchmark against HTTP fixtures
-        run: node --test ../../scripts/seed-demo.test.mjs ../../scripts/bench-feed.test.mjs
+        run: |
+          node --check ../../scripts/soak-feed.mjs
+          node --test ../../scripts/seed-demo.test.mjs ../../scripts/bench-feed.test.mjs
 
       - name: build
         run: npm run build
@@ -137,6 +143,10 @@ jobs:
         with:
           go-version-file: apps/api/go.mod
           cache-dependency-path: apps/api/go.sum
+      - name: Validate Prometheus configuration and alert transitions
+        run: |
+          docker run --rm -v "$PWD/monitoring:/etc/prometheus:ro" --entrypoint /bin/promtool prom/prometheus:v2.55.1 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/monitoring:/etc/prometheus:ro" -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:v2.55.1 test rules pulsefeed.test.yml
       - name: Start disposable services on the integration suite's default ports
         run: docker compose up -d --wait --wait-timeout 150 mysql redis rabbitmq
       - name: Run integration tests against fresh services

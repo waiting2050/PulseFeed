@@ -17,8 +17,10 @@ import (
 
 // viewerActionRow 是 pf_actions 互动状态查询的行映射。
 type viewerActionRow struct {
-	ClipID     int64  `gorm:"column:clip_id"`
-	ActionType string `gorm:"column:action_type"`
+	Status        int
+	ActionVersion int64
+	ClipID        int64  `gorm:"column:clip_id"`
+	ActionType    string `gorm:"column:action_type"`
 }
 
 // creatorProfileRow 是 pf_user_profiles 作者摘要查询的行映射。
@@ -370,7 +372,7 @@ func (r *Repository) ListLatestClipMedia(ctx context.Context, limit int) ([]domf
 }
 
 // BatchGetViewerStates 批量读取读者对条目的互动状态：
-// 只取 pf_actions 中有效（status=1）的行为，按类型分别置 liked/saved。
+// 同时读取取消记录的版本，避免旧缓存覆盖较新的数据库状态。
 func (r *Repository) BatchGetViewerStates(ctx context.Context, viewerID int64, clipIDs []int64) (map[int64]*domfeed.ViewerState, error) {
 	states := make(map[int64]*domfeed.ViewerState, len(clipIDs))
 	if viewerID == 0 || len(clipIDs) == 0 {
@@ -380,8 +382,8 @@ func (r *Repository) BatchGetViewerStates(ctx context.Context, viewerID int64, c
 	var rows []viewerActionRow
 	err := r.db.WithContext(ctx).
 		Table("pf_actions").
-		Select("clip_id, action_type").
-		Where("user_id = ? AND status = ? AND clip_id IN ?", viewerID, dominteraction.StatusActive, clipIDs).
+		Select("clip_id, action_type, status, action_version").
+		Where("user_id = ? AND clip_id IN ?", viewerID, clipIDs).
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -395,9 +397,11 @@ func (r *Repository) BatchGetViewerStates(ctx context.Context, viewerID int64, c
 		}
 		switch dominteraction.ActionType(rows[i].ActionType) {
 		case dominteraction.ActionLike:
-			state.Liked = true
+			state.Liked = rows[i].Status == dominteraction.StatusActive
+			state.LikeVersion = rows[i].ActionVersion
 		case dominteraction.ActionSave:
-			state.Saved = true
+			state.Saved = rows[i].Status == dominteraction.StatusActive
+			state.SaveVersion = rows[i].ActionVersion
 		}
 	}
 	return states, nil

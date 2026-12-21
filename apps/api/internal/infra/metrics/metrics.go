@@ -3,6 +3,7 @@
 package inframetrics
 
 import (
+	"context"
 	"database/sql"
 	"log"
 	"net/http"
@@ -55,6 +56,11 @@ func New(component string) *Metrics {
 		Help: component + " 进程运行状态，1 表示可用。",
 	})
 	up.Set(1)
+	started := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "pulsefeed_started_timestamp_seconds",
+		Help: "进程初始化指标注册表时记录的固定时间戳，用于识别实例重启。",
+	})
+	started.SetToCurrentTime()
 
 	httpRequests := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "pulsefeed_http_requests_total",
@@ -133,6 +139,9 @@ func New(component string) *Metrics {
 	}, []string{"scope"})
 
 	registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		started,
 		up,
 		httpRequests,
 		httpDuration,
@@ -317,4 +326,20 @@ func RunServer(addr string, registry *prometheus.Registry) error {
 // RegisterDB exposes pool counters without querying MySQL or exposing its DSN.
 func (m *Metrics) RegisterDB(db *sql.DB) {
 	m.registry.MustRegister(collectors.NewDBStatsCollector(db, "pulsefeed"))
+}
+
+// RegisterOutbox 只在 Worker 注册。负值表示探测失败，不能当作无积压。
+func (m *Metrics) RegisterOutbox(delay func(context.Context) (time.Duration, error)) {
+	m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "pulsefeed_outbox_overdue_seconds",
+		Help: "最早到期的待投递事件已超过计划投递时间的秒数，探测失败为 -1。",
+	}, func() float64 {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		age, err := delay(ctx)
+		if err != nil {
+			return -1
+		}
+		return age.Seconds()
+	}))
 }

@@ -21,6 +21,36 @@ import (
 	infraoutbox "pulsefeed/internal/infra/persistence/outbox"
 )
 
+func TestOldestDueDelay(t *testing.T) {
+	ctx := context.Background()
+	key := uniqueKey("overdue")
+	repo := infraoutbox.New(testDB.Where("topic = ?", key))
+	check := func(min, max time.Duration) {
+		t.Helper()
+		delay, err := repo.OldestDueDelay(ctx)
+		if err != nil || delay < min || delay > max {
+			t.Fatalf("delay=%v err=%v", delay, err)
+		}
+	}
+	t.Cleanup(func() { testDB.Delete(&infraoutbox.EventModel{}, "topic=?", key) })
+	seq := 0
+	insert := func(status string, delta time.Duration) {
+		seq++
+		row := infraoutbox.NewEventModel(fmt.Sprintf("%s-%d", key, seq), key, []byte("{}"), time.Now().Add(delta))
+		row.Status = status
+		if err := testDB.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(infraoutbox.StatusPublished, -time.Hour)
+	insert(infraoutbox.StatusFailed, -time.Hour)
+	insert(infraoutbox.StatusPending, time.Hour)
+	check(0, 0)
+	insert(infraoutbox.StatusPending, -time.Minute)
+	insert(infraoutbox.StatusPending, -2*time.Minute)
+	check(119*time.Second, 130*time.Second)
+}
+
 func TestOutboxRelayPublishesClipEvents(t *testing.T) {
 	suffix := fmt.Sprintf("it%x", time.Now().UnixNano())
 	cfg, bindings := newDLQTestConfig(suffix)

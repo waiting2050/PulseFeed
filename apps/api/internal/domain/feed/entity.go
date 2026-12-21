@@ -64,8 +64,10 @@ type EntryStats struct {
 
 // ViewerState 是当前读者对条目的互动状态，未登录读者恒为 false。
 type ViewerState struct {
-	Liked bool
-	Saved bool
+	LikeVersion int64 `json:"-"`
+	SaveVersion int64 `json:"-"`
+	Liked       bool
+	Saved       bool
 }
 
 // CreatorSummary 是卡片上的作者摘要：昵称、头像与当前读者是否已关注该作者。
