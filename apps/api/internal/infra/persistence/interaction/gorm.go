@@ -126,8 +126,8 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 	}
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// deltas 按行为类型保留事件顺序，批末据此复现逐条写的“计数下限为 0”语义。
-		deltas := make(map[dominteraction.ActionType][]int64, 2)
+		// 按事件顺序分别汇总点赞和收藏，保留每一步计数归零的语义。
+		deltas := make(map[dominteraction.ActionType]counterDelta, 2)
 		hasUnchanged := false
 
 		for i := range changes {
@@ -143,7 +143,7 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 				// 首次行为：仅“启用”递增计数，首次取消保持计数稳定。
 				results[i].Changed = changes[i].Active
 				if changes[i].Active {
-					deltas[changes[i].ActionType] = append(deltas[changes[i].ActionType], 1)
+					deltas[changes[i].ActionType] = deltas[changes[i].ActionType].add(1)
 				}
 			case 2:
 				// 已有行为状态翻转：按方向累加，批末一次写入。
@@ -152,7 +152,7 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 					delta = 1
 				}
 				results[i].Changed = true
-				deltas[changes[i].ActionType] = append(deltas[changes[i].ActionType], delta)
+				deltas[changes[i].ActionType] = deltas[changes[i].ActionType].add(delta)
 			default:
 				// 影响 0 行：要么状态本就一致（幂等），要么作品不存在/非发布态。
 				hasUnchanged = true
@@ -169,24 +169,17 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 		if len(deltas) == 0 {
 			return nil
 		}
-		stats, err := lockStats(tx, clipID)
-		if err != nil {
-			return err
-		}
-		like, save := stats.LikeCount, stats.SaveCount
-		for _, delta := range deltas[dominteraction.ActionLike] {
-			like = clampCount(like + delta)
-		}
-		for _, delta := range deltas[dominteraction.ActionSave] {
-			save = clampCount(save + delta)
-		}
-		if like == stats.LikeCount && save == stats.SaveCount {
-			return nil
-		}
-		return tx.Exec(
-			`UPDATE pf_clip_stats SET like_count = ?, save_count = ?, updated_at = CURRENT_TIMESTAMP(3) WHERE clip_id = ?`,
-			like, save, clipID,
-		).Error
+		likes, saves := deltas[dominteraction.ActionLike], deltas[dominteraction.ActionSave]
+		// 单条 upsert 同时处理缺行和并发更新。MySQL 从左向右赋值，先判断时间戳。
+		return tx.Exec(`INSERT INTO pf_clip_stats (clip_id, like_count, save_count, created_at, updated_at)
+VALUES (?, ?, ?, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
+ON DUPLICATE KEY UPDATE
+ updated_at = IF(like_count <> GREATEST(like_count + ?, ?) OR save_count <> GREATEST(save_count + ?, ?), CURRENT_TIMESTAMP(3), updated_at),
+ like_count = GREATEST(like_count + ?, ?),
+ save_count = GREATEST(save_count + ?, ?)`,
+			clipID, likes.floor, saves.floor,
+			likes.sum, likes.floor, saves.sum, saves.floor,
+			likes.sum, likes.floor, saves.sum, saves.floor).Error
 	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
@@ -194,12 +187,12 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 	return results, nil
 }
 
-// clampCount 复现计数器“下限为 0”的单步语义。
-func clampCount(value int64) int64 {
-	if value < 0 {
-		return 0
-	}
-	return value
+// 批内逐次归零的结果是 max(初值 + sum, floor)，floor 为从零开始逐次执行的结果。
+// 例如先取消再点赞，sum 为零，但最终值至少为 1。
+type counterDelta struct{ sum, floor int64 }
+
+func (d counterDelta) add(step int64) counterDelta {
+	return counterDelta{sum: d.sum + step, floor: max(0, d.floor+step)}
 }
 
 // ensurePublishedClip 校验 clip 存在且为发布态，供批量落库在出现幂等命中时统一判定。
@@ -247,6 +240,9 @@ func (r *Repository) CreateComment(ctx context.Context, comment *dominteraction.
 			findErr := tx.Where("user_id = ? AND idempotency_key = ?", comment.UserID, idempotencyKey).
 				Take(&existing).Error
 			if findErr == nil {
+				if existing.ClipID != comment.ClipID || existing.ReplyToCommentID != comment.ReplyToCommentID || existing.Content != comment.Content {
+					return dominteraction.ErrKeyConflict
+				}
 				saved = toComment(&existing)
 				fillProfile(tx, saved)
 				count = stats.CommentCount
@@ -288,6 +284,9 @@ func (r *Repository) CreateComment(ctx context.Context, comment *dominteraction.
 				if findErr := tx.Where("user_id = ? AND idempotency_key = ?", comment.UserID, idempotencyKey).
 					Take(&existing).Error; findErr != nil {
 					return findErr
+				}
+				if existing.ClipID != comment.ClipID || existing.ReplyToCommentID != comment.ReplyToCommentID || existing.Content != comment.Content {
+					return dominteraction.ErrKeyConflict
 				}
 				saved = toComment(&existing)
 				fillProfile(tx, saved)

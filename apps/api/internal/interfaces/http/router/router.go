@@ -153,7 +153,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 向量与推荐链路：embedding 仓储同时服务推荐兴趣向量聚合，Worker 侧负责生成向量。
 	embeddingRepo := infraembedding.New(gormDB)
 	recommendationRepo := infrarecommendation.New(gormDB)
-	recommendationService := apprecommendation.New(recommendationRepo, embeddingRepo)
+	recommendationService := apprecommendation.NewWithRankStore(recommendationRepo, embeddingRepo, feedCache)
 	// following/hot 的请求级限流：Redis 固定窗口，Redis 不可用时 fail-open。
 	feedGuard := infracache.NewFeedGuard(redisClient)
 	// following 场景策略：合并读者 inbox 与大 V outbox，Redis 缺失/禁用自动回源 DB；

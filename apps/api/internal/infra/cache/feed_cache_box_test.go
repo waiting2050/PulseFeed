@@ -410,3 +410,24 @@ func TestListOutboxPaginatesByScore(t *testing.T) {
 		t.Fatalf("outbox 翻页异常: %+v", second)
 	}
 }
+
+func TestBulkInboxReplay(t *testing.T) {
+	c, _ := newBoxTestCache(t)
+	ctx := context.Background()
+	ids := make([]int64, 500)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	entry := domfeed.InboxEntry{ClipID: 42, CreatorID: 7, PublishedAt: time.Now()}
+	for i := 0; i < 2; i++ {
+		if err := c.PushInboxes(ctx, ids, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []int64{1, 250, 500} {
+		page, err := c.ListInbox(ctx, id, nil, 2)
+		if err != nil || len(page) != 1 || page[0].ClipID != 42 {
+			t.Fatalf("inbox %d: %+v err=%v", id, page, err)
+		}
+	}
+}

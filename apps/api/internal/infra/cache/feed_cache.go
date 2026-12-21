@@ -20,6 +20,7 @@ import (
 	dominteraction "pulsefeed/internal/domain/interaction"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -114,6 +115,7 @@ func WithActionReader(r ActionReader) FeedCacheOption {
 
 // FeedCache 是 Feed 三级缓存的 Redis 实现；client 为 nil 表示缓存禁用。
 type FeedCache struct {
+	hotLoads     singleflight.Group
 	actionReader ActionReader
 	client       *redis.Client
 	// now 返回当前时间；为 nil 时使用 time.Now，测试可注入固定时钟验证分钟桶翻转。
@@ -1112,4 +1114,79 @@ func jitter(base time.Duration) time.Duration {
 		return base * 115 / 100
 	}
 	return base * time.Duration(110+n.Int64()) / 100
+}
+
+func (c *FeedCache) PushInboxes(ctx context.Context, ids []int64, e domfeed.InboxEntry) error {
+	if !c.Enabled() || len(ids) == 0 {
+		return nil
+	}
+	p := c.client.Pipeline()
+	member := redis.Z{Score: float64(e.PublishedAt.UnixMilli()), Member: feedBoxMember(e.ClipID, e.CreatorID)}
+	for _, id := range ids {
+		key := inboxKey(id)
+		p.ZAdd(ctx, key, member)
+		p.ZRemRangeByRank(ctx, key, 0, -int64(inboxMaxEntries)-1)
+		p.Expire(ctx, key, jitter(feedBoxTTL))
+	}
+	_, err := p.Exec(ctx)
+	return err
+}
+
+// HotSnapshot 同一时间窗并发生成时以最先写入的榜单为准。过期续页要求刷新。
+func (c *FeedCache) HotSnapshot(ctx context.Context, at *time.Time) ([]domfeed.HotItem, *time.Time, error) {
+	first := at == nil
+	if first {
+		now := c.clock().UTC().Truncate(5 * time.Second)
+		at = &now
+	}
+	key := keyPrefix + ":hot:rank:" + strconv.FormatInt(at.Unix(), 10)
+
+	if !first {
+		items, err := c.readRank(ctx, key)
+		return items, at, err
+	}
+	// 在查询缓存之前合并首屏请求。共享执行有独立超时，允许单个等待者提前退出。
+	result := c.hotLoads.DoChan(key, func() (any, error) {
+		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		items, err := c.readRank(work, key)
+		if !errors.Is(err, redis.Nil) {
+			return items, err
+		}
+		items, err = c.ListHotWindow(work)
+		if err != nil || len(items) == 0 {
+			return items, err
+		}
+		raw, err := json.Marshal(items)
+		if err != nil {
+			return nil, err
+		}
+		won, err := c.client.SetNX(work, key, raw, 30*time.Minute).Result()
+		if err != nil {
+			return nil, err
+		}
+		if !won {
+			return c.readRank(work, key)
+		}
+		return items, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case r := <-result:
+		if r.Err != nil {
+			return nil, nil, r.Err
+		}
+		return append([]domfeed.HotItem(nil), r.Val.([]domfeed.HotItem)...), at, nil
+	}
+}
+
+func (c *FeedCache) readRank(ctx context.Context, key string) ([]domfeed.HotItem, error) {
+	raw, err := c.client.Get(ctx, key).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	var items []domfeed.HotItem
+	err = json.Unmarshal(raw, &items)
+	return items, err
 }

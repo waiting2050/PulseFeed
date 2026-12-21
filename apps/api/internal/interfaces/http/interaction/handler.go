@@ -272,6 +272,8 @@ func mapError(c *gin.Context, err error) {
 		errors.Is(err, dominteraction.ErrInvalidCursor),
 		errors.Is(err, dominteraction.ErrInvalidLimit):
 		fail(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, dominteraction.ErrKeyConflict):
+		fail(c, http.StatusConflict, err.Error())
 	case errors.Is(err, dominteraction.ErrCommentPermissionDenied):
 		fail(c, http.StatusForbidden, err.Error())
 	case errors.Is(err, dominteraction.ErrClipNotFound),

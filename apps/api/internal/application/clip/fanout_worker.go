@@ -99,6 +99,15 @@ func (w *FanoutWorker) Handle(ctx context.Context, body []byte) error {
 		if end > len(followerIDs) {
 			end = len(followerIDs)
 		}
+		if bulk, ok := w.cache.(interface {
+			PushInboxes(context.Context, []int64, domfeed.InboxEntry) error
+		}); ok {
+			if err := bulk.PushInboxes(ctx, followerIDs[start:end], boxEntry); err != nil {
+				return fmt.Errorf("批量分发失败: %w", err)
+			}
+			batches++
+			continue
+		}
 		for _, followerID := range followerIDs[start:end] {
 			if err := w.cache.AddInboxEntries(ctx, followerID, []domfeed.InboxEntry{boxEntry}); err != nil {
 				return fmt.Errorf("写粉丝 inbox 失败 (clip_id=%d follower_id=%d): %w", event.ClipID, followerID, err)

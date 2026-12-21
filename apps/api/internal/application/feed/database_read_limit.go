@@ -91,3 +91,15 @@ func (r *limitedReadRepository) BatchGetFollowedCreatorIDs(ctx context.Context, 
 		return r.Repository.BatchGetFollowedCreatorIDs(ctx, viewerID, creatorIDs)
 	})
 }
+
+type followingVerifier interface {
+	FollowingPageMatches(context.Context, int64, *domfeed.Cursor, []*domfeed.FeedEntry) (bool, error)
+}
+
+func (r *limitedReadRepository) FollowingPageMatches(ctx context.Context, viewer int64, c *domfeed.Cursor, page []*domfeed.FeedEntry) (bool, error) {
+	v, ok := r.Repository.(followingVerifier)
+	if !ok {
+		return true, nil
+	}
+	return withReadSlot(ctx, r.slots, func() (bool, error) { return v.FollowingPageMatches(ctx, viewer, c, page) })
+}

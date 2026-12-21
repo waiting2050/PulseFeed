@@ -53,6 +53,8 @@ type RankedClip struct {
 
 // InterestClip 是兴趣向量聚合使用的一条曝光记录，AddWeight 为 play/complete 加权值。
 type InterestClip struct {
+	SkipCount      int64
+	LastSeen       time.Time
 	ClipID         int64
 	PlayCount      int64
 	CompletedCount int64

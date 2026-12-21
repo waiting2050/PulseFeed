@@ -114,25 +114,29 @@ func upsertImpression(tx *gorm.DB, event *domimpression.PlayEvent) error {
 	day := domimpression.Day(event.CreatedAt)
 	playDelta := int64(0)
 	completedDelta := int64(0)
+	skipDelta := int64(0)
 	switch event.EventType {
 	case domimpression.EventTypePlay:
 		playDelta = 1
 		if event.Completed {
 			completedDelta = 1
 		}
+	case domimpression.EventTypeSkip:
+		skipDelta = 1
 	case domimpression.EventTypeComplete:
 		completedDelta = 1
 	}
 	return tx.Exec(`
 		INSERT INTO pf_impressions
-			(viewer_id, clip_id, day, play_count, completed_count, first_played_at, last_played_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+			(viewer_id, clip_id, day, play_count, completed_count, skip_count, first_played_at, last_played_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			play_count = play_count + ?,
 			completed_count = completed_count + ?,
+			skip_count = skip_count + ?,
 			last_played_at = GREATEST(last_played_at, ?)
-	`, event.ViewerID, event.ClipID, day, playDelta, completedDelta, event.CreatedAt, event.CreatedAt,
-		playDelta, completedDelta, event.CreatedAt).Error
+	`, event.ViewerID, event.ClipID, day, playDelta, completedDelta, skipDelta, event.CreatedAt, event.CreatedAt,
+		playDelta, completedDelta, skipDelta, event.CreatedAt).Error
 }
 
 // incrementPlayCount 按「播放开始」口径累加 pf_clip_stats.play_count：
