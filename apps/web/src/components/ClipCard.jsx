@@ -15,6 +15,7 @@ const reportedEvents = new Set()
 
 export default function ClipCard({
   item,
+  rank,
   scene,
   busy,
   onLike,
@@ -35,6 +36,14 @@ export default function ClipCard({
   const [videoFailed, setVideoFailed] = useState(false)
   const hasVideo = Boolean(item.video_url) && !videoFailed
   const cardRef = useRef(null)
+  const [nearby, setNearby] = useState(typeof IntersectionObserver !== 'function')
+  useEffect(() => {
+    if (typeof IntersectionObserver !== 'function') return
+    const observer = new IntersectionObserver(([entry]) => setNearby(entry.isIntersecting),
+      { rootMargin: '600px 0px' })
+    observer.observe(cardRef.current)
+    return () => observer.disconnect()
+  }, [])
   const exposedRef = useRef(false)
   const playedRef = useRef(false)
   const requestId = item.request_id || ''
@@ -101,7 +110,7 @@ export default function ClipCard({
     <article ref={cardRef} className="pf-card">
       <div className="pf-card-media">
         <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
-          {hasVideo ? (
+          {hasVideo && nearby ? (
             <VideoPlayer
               clipId={item.clip_id}
               src={item.video_url}
@@ -150,6 +159,7 @@ export default function ClipCard({
       <div className="pf-card-body">
         <h3 className="pf-card-title" title={title}>
           <button type="button" className="pf-card-title-btn" onClick={() => onOpen(item)}>
+            {rank && <span className="pf-rank" aria-label={`第 ${rank} 名`}>{String(rank).padStart(2, '0')}</span>}
             {title}
           </button>
         </h3>

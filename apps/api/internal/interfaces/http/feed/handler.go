@@ -106,7 +106,7 @@ func toFeedEntryResponse(entry *domfeed.FeedEntry) feedEntryResponse {
 	}
 }
 
-// mapError 将领域错误映射为 HTTP 状态码：400 参数/场景非法、401 要求登录、429 限流。
+// mapError 将 Feed 错误映射为 HTTP 状态码。
 func mapError(c *gin.Context, err error) {
 	var limited *domfeed.ErrFeedRateLimited
 	if errors.As(err, &limited) {
@@ -126,6 +126,9 @@ func mapError(c *gin.Context, err error) {
 		fail(c, http.StatusBadRequest, err.Error())
 	case errors.Is(err, domfeed.ErrViewerRequired):
 		fail(c, http.StatusUnauthorized, err.Error())
+	case errors.Is(err, domfeed.ErrFeedDatabaseBusy):
+		c.Header("Retry-After", "1")
+		fail(c, http.StatusServiceUnavailable, "Feed 暂时繁忙，请稍后重试")
 	default:
 		fail(c, http.StatusInternalServerError, "内部错误")
 	}

@@ -99,15 +99,19 @@ func (r *Repository) ListLatestPage(ctx context.Context, cursor *domfeed.Cursor,
 func (r *Repository) ListHotPage(ctx context.Context, cursor *domfeed.Cursor, limit int) ([]*domfeed.FeedEntry, error) {
 	expr := hotScoreExpression()
 	now := time.Now()
+	if cursor != nil && cursor.SnapshotAt != nil {
+		now = *cursor.SnapshotAt
+	}
 
 	query := r.db.WithContext(ctx).
 		Table("pf_clips AS c").
 		Select("c.id, c.creator_id, c.title, c.description, c.video_url, c.cover_url, c.duration_ms, c.published_at, "+
 			"s.like_count, s.save_count, s.comment_count, s.play_count, "+
 			expr+" AS hot_score", now).
+		Where("c.published_at <= ?", now).
 		Joins("LEFT JOIN pf_clip_stats s ON s.clip_id = c.id").
 		Where("c.status = ?", domclip.StatusPublished)
-	if cursor != nil {
+	if cursor != nil && cursor.ClipID > 0 {
 		// 复合游标：严格小于上一页最后一条的 (hot_score, id)。
 		query = query.Where(
 			expr+" < ? OR ("+expr+" = ? AND c.id < ?)",
@@ -455,4 +459,25 @@ func toEntry(row *latestRow) *domfeed.FeedEntry {
 			PlayCount:    row.PlayCount,
 		},
 	}
+}
+
+// FollowingPageMatches 只对照有序 ID，识别满页中间的分发缺口和已删除条目。
+func (r *Repository) FollowingPageMatches(ctx context.Context, viewer int64, c *domfeed.Cursor, page []*domfeed.FeedEntry) (bool, error) {
+	q := r.db.WithContext(ctx).Table("pf_clips AS c").Joins("JOIN pf_follows f ON f.target_user_id=c.creator_id AND f.user_id=? AND f.status=?", viewer, domrelation.StatusFollowing).Where("c.status=?", domclip.StatusPublished)
+	if c != nil {
+		q = q.Where("c.published_at < ? OR (c.published_at=? AND c.id<?)", c.PublishedAt, c.PublishedAt, c.ClipID)
+	}
+	var ids []int64
+	if err := q.Order("c.published_at DESC,c.id DESC").Limit(len(page)).Pluck("c.id", &ids).Error; err != nil {
+		return false, err
+	}
+	if len(ids) != len(page) {
+		return false, nil
+	}
+	for i, id := range ids {
+		if page[i].ClipID != id {
+			return false, nil
+		}
+	}
+	return true, nil
 }

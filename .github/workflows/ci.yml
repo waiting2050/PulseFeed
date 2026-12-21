@@ -70,6 +70,44 @@ jobs:
       - name: go test
         run: go test ./...
 
+      - name: Race detection
+        run: go test -race ./internal/application/feed ./internal/application/interaction ./internal/infra/cache ./internal/infra/mq
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: pulsefeed-root
+          MYSQL_ROOT_HOST: '%'
+        ports: ['3307:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -ppulsefeed-root"
+          --health-interval=5s --health-timeout=5s --health-retries=24
+      redis:
+        image: redis:7.4-alpine
+        ports: ['6380:6379']
+        options: --health-cmd="redis-cli ping" --health-interval=5s --health-retries=12
+      rabbitmq:
+        image: rabbitmq:3.13-management
+        env:
+          RABBITMQ_DEFAULT_USER: pulsefeed
+          RABBITMQ_DEFAULT_PASS: pulsefeed
+        ports: ['5673:5672']
+        options: >-
+          --health-cmd="rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval=5s --health-timeout=10s --health-retries=24
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/api/go.mod
+          cache-dependency-path: apps/api/go.sum
+      - run: go test -tags=integration ./test/integration -count=1 -timeout=10m
+        working-directory: apps/api
+
   web:
     name: web build
     runs-on: ubuntu-latest
@@ -88,5 +126,10 @@ jobs:
       - name: npm ci
         run: npm ci
 
+      - name: web unit tests
+        run: npm test
+
       - name: build
         run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e

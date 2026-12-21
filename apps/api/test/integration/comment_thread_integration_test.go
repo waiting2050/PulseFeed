@@ -43,6 +43,9 @@ func TestCommentThread(t *testing.T) {
 		second.ReplyToCommentID != first.ID || second.ReplyToUserID != first.UserID || count != 3 {
 		t.Fatalf("reply lineage or count incorrect: first=%+v second=%+v count=%d", first, second, count)
 	}
+	if _, _, err := service.CreateCommentWithReply(ctx, 9904, otherClipID, "wrong clip", key, 0); !errors.Is(err, dominteraction.ErrKeyConflict) {
+		t.Fatalf("cross-clip key must conflict: %v", err)
+	}
 	replayed, count := post(9904, first.ID, key)
 	if replayed.ID != second.ID || count != 3 {
 		t.Fatalf("reply retry changed ID or count: reply=%+v count=%d", replayed, count)

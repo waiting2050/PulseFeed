@@ -6,6 +6,7 @@ import App from './App.jsx'
 import './styles/tokens.css'
 import './styles/p0.css'
 import './styles/p1.css'
+import './styles/studio.css'
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

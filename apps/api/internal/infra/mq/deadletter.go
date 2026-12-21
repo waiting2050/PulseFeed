@@ -77,7 +77,7 @@ func (c *Client) forwardDeadLetter(ctx context.Context, queue string, delivery a
 	if cause != nil {
 		headers[headerError] = truncateHeader(cause.Error())
 	}
-	return c.publishMessage(ctx, route.exchange, route.routing, delivery.MessageId, headers, delivery.Body)
+	return c.forwardConfirmed(ctx, route.exchange, route.routing, delivery, headers)
 }
 
 // ConsumeDeadLetters 阻塞消费死信队列：处理成功后 ack；

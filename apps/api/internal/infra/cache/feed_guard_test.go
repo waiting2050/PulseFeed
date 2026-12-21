@@ -4,6 +4,7 @@ package cache
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // TestFeedGuardAllowThenReject 验证固定窗口计数：达到阈值后拒绝，并返回窗口剩余 TTL。
@@ -27,6 +28,30 @@ func TestFeedGuardAllowThenReject(t *testing.T) {
 	}
 	if retryAfter <= 0 {
 		t.Fatalf("拒绝时应返回正的建议等待时长，实际 %v", retryAfter)
+	}
+}
+
+func TestFeedGuardRepairsCounterWithoutExpiration(t *testing.T) {
+	cache, server := newFaultTestCache(t)
+	guard := NewFeedGuard(cache.client)
+	ctx := context.Background()
+	key := feedUserKeyPrefix + "7"
+	if err := cache.client.Set(ctx, key, feedUserLimit, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed, retryAfter, err := guard.AllowUser(ctx, 7)
+	if err != nil || allowed || retryAfter != feedWindow {
+		t.Fatalf("修复后应保留计数并设置窗口: allowed=%v retryAfter=%v err=%v", allowed, retryAfter, err)
+	}
+	server.FastForward(10 * time.Second)
+	allowed, retryAfter, err = guard.AllowUser(ctx, 7)
+	if err != nil || allowed || retryAfter != feedWindow-10*time.Second {
+		t.Fatalf("后续请求不应延长窗口: allowed=%v retryAfter=%v err=%v", allowed, retryAfter, err)
+	}
+	server.FastForward(feedWindow - 10*time.Second)
+	if allowed, _, err := guard.AllowUser(ctx, 7); err != nil || !allowed {
+		t.Fatalf("过期后应重新计数: allowed=%v err=%v", allowed, err)
 	}
 }
 

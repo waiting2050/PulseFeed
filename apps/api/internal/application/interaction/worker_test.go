@@ -27,7 +27,8 @@ type actionWorkerFake struct {
 
 // SetAction 先按开关注入失败，再委托内存仓储维护状态与计数；
 // failAfterApplyOnce 模拟“事务已落库但调用方收到失败回报”的边界。
-func (f *actionWorkerFake) SetAction(ctx context.Context, userID, clipID int64, actionType dominteraction.ActionType, active bool, idempotencyKey string) (*dominteraction.ActionResult, error) {
+func (f *actionWorkerFake) SetAction(ctx context.Context, clipID int64, change dominteraction.ActionChange) (*dominteraction.ActionResult, error) {
+
 	f.calls++
 	if f.failNext {
 		f.failNext = false
@@ -36,7 +37,7 @@ func (f *actionWorkerFake) SetAction(ctx context.Context, userID, clipID int64, 
 	failAfterApply := f.failAfterApplyOnce
 	f.failAfterApplyOnce = false
 
-	result, err := f.interactionFake.SetAction(ctx, userID, clipID, actionType, active, idempotencyKey)
+	result, err := f.interactionFake.SetAction(ctx, clipID, change)
 	if err != nil {
 		return nil, err
 	}

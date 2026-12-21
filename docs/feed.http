@@ -1,0 +1,28 @@
+# VS Code REST Client · 先运行 firstPage，再运行依赖它的请求。
+@host = http://127.0.0.1:8090
+
+### 健康检查
+GET {{host}}/health
+
+### 最新流首屏。limit 设为 2，便于用 3 条演示作品体验分页。
+# @name firstPage
+GET {{host}}/api/feed?scene=latest&limit=2
+
+### 仅在 firstPage 的 data.has_more 为 true 时执行。沿用相同场景和页大小。
+POST {{host}}/api/feed-search
+Content-Type: application/json
+
+{
+  "scene": "latest",
+  "limit": 2,
+  "cursor": "{{firstPage.response.body.$.data.next_cursor}}"
+}
+
+### 第一条作品的详情
+GET {{host}}/api/clips/{{firstPage.response.body.$.data.items[0].clip_id}}
+
+### 第一条作品的一级评论
+GET {{host}}/api/clips/{{firstPage.response.body.$.data.items[0].clip_id}}/comments?limit=10
+
+### 热门流
+GET {{host}}/api/feed?scene=hot&limit=10

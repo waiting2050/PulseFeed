@@ -27,6 +27,7 @@ const (
 // ActionWorker 是 action_changed 队列的消费者，按事件把点赞/收藏状态写入 DB。
 // 热度分钟桶在 DB 落库成功后累加：异步链路的“提交”发生在 Worker，热度必须跟在提交之后。
 type ActionWorker struct {
+	tracker   ActionCommitTracker
 	repo      dominteraction.Repository
 	hotScores HotScoreRecorder
 	metrics   InteractionMetrics
@@ -34,6 +35,17 @@ type ActionWorker struct {
 
 // ActionWorkerOption 用于装配 Worker 的可选依赖。
 type ActionWorkerOption func(*ActionWorker)
+
+func WithActionCommitTracker(t ActionCommitTracker) ActionWorkerOption {
+	return func(w *ActionWorker) { w.tracker = t }
+}
+func (w *ActionWorker) committed(ctx context.Context, id int64, changes []dominteraction.ActionChange) {
+	if w.tracker != nil {
+		if err := w.tracker.ActionsCommitted(ctx, id, changes); err != nil {
+			log.Printf("action commit tracking clip=%d: %v", id, err)
+		}
+	}
+}
 
 // WithActionHotScoreRecorder 注入热度分钟桶写入器，落库成功后按事件方向累加。
 func WithActionHotScoreRecorder(recorder HotScoreRecorder) ActionWorkerOption {
@@ -65,6 +77,15 @@ func (w *ActionWorker) Name() string {
 
 // Handle 解析事件并调用仓储；格式错误与领域终态错误标记为不可重试（转入死信），
 // 其余错误交给 MQ 重新入队。
+func (event ActionChanged) change() dominteraction.ActionChange {
+	v := event.Version
+	// Existing messages predate the explicit version field.
+	if v == 0 && !event.OccurredAt.IsZero() {
+		v = event.OccurredAt.UnixNano()
+	}
+	return dominteraction.ActionChange{UserID: event.UserID, ActionType: event.ActionType, Active: event.Active, IdempotencyKey: event.IdempotencyKey, Version: v}
+}
+
 func (w *ActionWorker) Handle(ctx context.Context, body []byte) error {
 	var event ActionChanged
 	if err := json.Unmarshal(body, &event); err != nil {
@@ -79,7 +100,7 @@ func (w *ActionWorker) Handle(ctx context.Context, body []byte) error {
 			event.UserID, event.ClipID, event.ActionType))
 	}
 
-	result, err := w.repo.SetAction(ctx, event.UserID, event.ClipID, event.ActionType, event.Active, event.IdempotencyKey)
+	result, err := w.repo.SetAction(ctx, event.ClipID, event.change())
 	if err != nil {
 		if isTerminalActionError(err) {
 			// clip 已删除等终态错误：重试无意义，标记不可重试并转入死信队列。
@@ -93,6 +114,7 @@ func (w *ActionWorker) Handle(ctx context.Context, body []byte) error {
 
 	// 热度属于非正确性写入，只在 DB 提交成功后累加；失败只记日志与指标并返回成功，
 	// 避免 MQ 因热度故障重投（DB 状态已幂等，重投也无法补写热度）。
+	w.committed(ctx, event.ClipID, []dominteraction.ActionChange{event.change()})
 	if result != nil && result.Changed && w.hotScores != nil {
 		if err := w.hotScores.RecordHotScore(ctx, event.ClipID, hotScoreDelta(event.ActionType, event.Active)); err != nil {
 			log.Printf("warning: action_changed 落库后热度写入失败 (clip_id=%d): %v", event.ClipID, err)
@@ -168,12 +190,7 @@ func (w *ActionWorker) HandleBatch(ctx context.Context, bodies [][]byte) []error
 func (w *ActionWorker) applyBatchGroup(ctx context.Context, clipID int64, items []actionBatchItem, errs []error) {
 	changes := make([]dominteraction.ActionChange, len(items))
 	for i, item := range items {
-		changes[i] = dominteraction.ActionChange{
-			UserID:         item.event.UserID,
-			ActionType:     item.event.ActionType,
-			Active:         item.event.Active,
-			IdempotencyKey: item.event.IdempotencyKey,
-		}
+		changes[i] = item.event.change()
 	}
 
 	results, err := w.repo.ApplyBatch(ctx, clipID, changes)
@@ -194,6 +211,7 @@ func (w *ActionWorker) applyBatchGroup(ctx context.Context, clipID int64, items 
 	}
 
 	// 同一批内同一 clip 的热度只写一次：按 Changed 事件汇总方向增量，避免放大 Redis 写次数。
+	w.committed(ctx, clipID, changes)
 	var hotDelta float64
 	for i, result := range results {
 		if result.Changed {

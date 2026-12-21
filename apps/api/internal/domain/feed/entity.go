@@ -132,8 +132,10 @@ type Cursor struct {
 	PublishedAt time.Time `json:"p"`
 	ClipID      int64     `json:"c"`
 	// Score 是推荐/热榜场景的排序分数，与 ClipID 组成 (score, clip_id) 严格小于过滤键。
-	Score float64 `json:"s,omitempty"`
-	// SnapshotAt 是推荐场景首屏固定下来的候选池快照时间，仅 for-you 游标携带。
+	Score     float64 `json:"s,omitempty"`
+	RankSaved bool    `json:"rs,omitempty"`
+	HotSource string  `json:"hs,omitempty"`
+	// SnapshotAt 固定推荐及热榜的首屏时间。
 	SnapshotAt *time.Time `json:"t,omitempty"`
 	// Version 是游标结构版本；0 表示毫秒改造前的旧游标（following 的时间边界只到秒）。
 	// 对外仍是不透明编码，客户端无需理解该字段。

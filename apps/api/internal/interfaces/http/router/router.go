@@ -87,13 +87,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 认证链路在 Redis 就绪后装配：签发器 → 仓储/缓存/限流/拒绝名单 → 应用服务 → 处理器。
 
 	// MQ 基座：url 为空或连接失败时不阻塞启动，异步链路自动降级为同步落库。
-	mqClient, mqErr := inframq.New(cfg.RabbitMQ)
-	if mqErr != nil {
-		log.Printf("warning: RabbitMQ 初始化失败，异步互动链路降级为同步落库: %v", mqErr)
-		mqClient = nil
-	} else if mqClient == nil {
-		log.Printf("rabbitmq.url 为空，MQ 链路已禁用，互动走同步落库")
-	}
+	mqClient := inframq.NewActionPublisher(cfg.RabbitMQ)
 
 	// clip 仓储；应用服务在 Feed 缓存装配后创建，以便删除时失效卡片/页缓存。
 	clipRepo := infraclip.New(gormDB)
@@ -107,7 +101,8 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	feedRepo := infrafeed.New(gormDB)
 	redisClient := infracache.New(cfg.Redis)
 	// 互动计数缓存以 pf_clip_stats 为基线：首次访问/TTL 到期时种子化，保证接口计数与 DB 对齐。
-	feedCache := infracache.NewFeedCache(redisClient, infracache.WithActionStatsReader(feedRepo))
+	actionRepo := infraaction.New(gormDB)
+	feedCache := infracache.NewFeedCache(redisClient, infracache.WithActionStatsReader(feedRepo), infracache.WithActionReader(actionRepo))
 	if feedCache.Enabled() {
 		log.Printf("redis 缓存已启用 (addr=%s db=%d)", cfg.Redis.Addr, cfg.Redis.DB)
 	} else {
@@ -137,10 +132,10 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 		appaccount.WithAccessPolicy(cfg.JWT.Leeway),
 	)
 	accountHandler := httpaccount.New(accountService)
-	// clip 链路：仓储 → 应用服务 → 处理器；MQ 可用时启用事务性 outbox，
+	// clip 链路：仓储 → 应用服务 → 处理器；配置 MQ 即启用事务性 outbox，
 	// 事件与 clip 同事务落库后由 Worker 的 relay 投递；删除成功后经 FeedCache 失效缓存。
 	clipOpts := make([]appclip.Option, 0, 2)
-	if mqClient != nil {
+	if cfg.RabbitMQ.URL != "" {
 		clipOpts = append(clipOpts, appclip.WithOutbox())
 	}
 	if feedCache.Enabled() {
@@ -151,12 +146,12 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 向量与推荐链路：embedding 仓储同时服务推荐兴趣向量聚合，Worker 侧负责生成向量。
 	embeddingRepo := infraembedding.New(gormDB)
 	recommendationRepo := infrarecommendation.New(gormDB)
-	recommendationService := apprecommendation.New(recommendationRepo, embeddingRepo)
+	recommendationService := apprecommendation.NewWithRankStore(recommendationRepo, embeddingRepo, feedCache)
 	// following/hot 的请求级限流：Redis 固定窗口，Redis 不可用时 fail-open。
 	feedGuard := infracache.NewFeedGuard(redisClient)
 	// following 场景策略：合并读者 inbox 与大 V outbox，Redis 缺失/禁用自动回源 DB；
 	// hot 场景策略：合并最近 60 个分钟桶的互动增量，窗口为空/不可用自动回源 DB。
-	feedService := appfeed.New(feedRepo,
+	feedService := appfeed.New(appfeed.LimitDatabaseReads(feedRepo, cfg.Feed.DBReadConcurrency),
 		appfeed.WithFeedCache(feedCache),
 		appfeed.WithFollowingStrategy(feedCache),
 		appfeed.WithForYouStrategy(recommendationService),
@@ -213,7 +208,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 互动链路：Redis 与 MQ 均可用时启用异步流水线（Redis 先写 → MQ → Worker 落库），
 	// 否则回退 S9 的同步落库路径；评论始终同步处理。
 	// 热度分钟桶属于非正确性写入：同步链路在事务提交后累加，异步链路由 Worker 在落库成功后累加。
-	actionRepo := infraaction.New(gormDB)
+
 	actionOpts := make([]appaction.Option, 0, 5)
 	actionOpts = append(actionOpts, appaction.WithHotScoreRecorder(feedCache))
 	// 提交后副作用失败（热度/通知/事件投递）只计数不回滚，指标供告警与补偿。
@@ -239,15 +234,8 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	actionService := appaction.New(actionRepo, actionOpts...)
 	actionHandler := httpaction.New(actionService)
 
-	// 曝光链路：播放事件幂等落库 + 当日曝光聚合；MQ 可用时启用事务性 outbox，
-	// play.recorded 与播放事件同事务落库后由 Worker 的 relay 投递。
-	impressionRepo := infraimpression.New(gormDB)
-	impressionOpts := make([]appimpression.Option, 0, 1)
-	if mqClient != nil {
-		impressionOpts = append(impressionOpts, appimpression.WithOutbox())
-		log.Printf("播放事件异步链路已启用 outbox (queue=%s)", cfg.RabbitMQ.PlayEventRecordedQueue)
-	}
-	impressionService := appimpression.New(impressionRepo, impressionOpts...)
+	// 播放聚合同步提交，旧队列只排空。
+	impressionService := appimpression.New(infraimpression.New(gormDB))
 	impressionHandler := httpimpression.New(impressionService)
 
 	jwtAuth := middleware.NewJWTAuth(issuer, denylist, apiMetrics)

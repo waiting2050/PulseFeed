@@ -69,6 +69,7 @@ func (s *ForYouStrategy) Load(ctx context.Context, req *FeedRequest, cursor *dom
 	}
 
 	var (
+		rankSaved     bool
 		candidates    []forYouCandidate
 		next          = cursor
 		snapshotAt    *time.Time
@@ -81,7 +82,16 @@ func (s *ForYouStrategy) Load(ctx context.Context, req *FeedRequest, cursor *dom
 
 	for round := 0; round < forYouBackfillRounds && len(candidates) < limit; round++ {
 		need := limit - len(candidates)
-		result, err := s.recommender.Recommend(ctx, req.ViewerID, next, need)
+		load := func() (*apprecommendation.Result, error) {
+			return s.recommender.Recommend(ctx, req.ViewerID, next, need)
+		}
+		var result *apprecommendation.Result
+		var err error
+		if limited, ok := s.repo.(*limitedReadRepository); ok {
+			result, err = withReadSlot(ctx, limited.slots, load)
+		} else {
+			result, err = load()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +101,26 @@ func (s *ForYouStrategy) Load(ctx context.Context, req *FeedRequest, cursor *dom
 			moreAvailable = false
 			break
 		}
-		hydrated, err := s.hydrate(ctx, result.Items)
+		items := result.Items
+		// 固定排序的续页仍排除新点赞和收藏的作品。
+		if next != nil && next.RankSaved {
+			ids := make([]int64, 0, len(items))
+			for _, item := range items {
+				ids = append(ids, item.ClipID)
+			}
+			states, err := s.repo.BatchGetViewerStates(ctx, req.ViewerID, ids)
+			if err != nil {
+				return nil, err
+			}
+			available := make([]domrecommendation.RankedClip, 0, len(items))
+			for _, item := range items {
+				if st := states[item.ClipID]; st == nil || (!st.Liked && !st.Saved) {
+					available = append(available, item)
+				}
+			}
+			items = available
+		}
+		hydrated, err := s.hydrate(ctx, items)
 		if err != nil {
 			return nil, err
 		}
@@ -107,6 +136,7 @@ func (s *ForYouStrategy) Load(ctx context.Context, req *FeedRequest, cursor *dom
 		}
 		next = decoded
 		if decoded.SnapshotAt != nil {
+			rankSaved = decoded.RankSaved
 			snapshotAt = decoded.SnapshotAt
 		}
 	}
@@ -132,10 +162,10 @@ func (s *ForYouStrategy) Load(ctx context.Context, req *FeedRequest, cursor *dom
 	anchor := lastRecommendAnchor(candidates)
 	snapshot := *snapshotAt
 	page.NextCursor = domfeed.EncodeCursor(&domfeed.Cursor{
-		PublishedAt: anchor.PublishedAt,
-		ClipID:      anchor.ClipID,
-		Score:       anchor.Score,
-		SnapshotAt:  &snapshot,
+		RankSaved: rankSaved, PublishedAt: anchor.PublishedAt,
+		ClipID:     anchor.ClipID,
+		Score:      anchor.Score,
+		SnapshotAt: &snapshot,
 	})
 	page.HasMore = true
 	return page, nil

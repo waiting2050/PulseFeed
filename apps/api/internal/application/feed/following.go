@@ -4,6 +4,7 @@ package appfeed
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sort"
 
@@ -100,6 +101,9 @@ func (s *FollowingStrategy) Load(ctx context.Context, req *FeedRequest, cursor *
 
 	merged, err := s.loadMergedInbox(ctx, req.ViewerID, cursor, count)
 	if err != nil {
+		if errors.Is(err, domfeed.ErrFeedDatabaseBusy) {
+			return nil, err
+		}
 		// 缓存读失败回源 DB 联查，保证关注流可用性。
 		entries, fallbackErr := s.repo.ListFollowingPage(ctx, req.ViewerID, cursor, count)
 		if fallbackErr != nil {
@@ -113,7 +117,7 @@ func (s *FollowingStrategy) Load(ctx context.Context, req *FeedRequest, cursor *
 	if err != nil {
 		return nil, err
 	}
-	entries, err = s.fallbackFollowingPage(ctx, req.ViewerID, cursor, page, entries, count)
+	entries, err = s.fallbackFollowingPage(ctx, req.ViewerID, cursor, entries, count)
 	if err != nil {
 		return nil, err
 	}
@@ -124,17 +128,26 @@ func (s *FollowingStrategy) Load(ctx context.Context, req *FeedRequest, cursor *
 // 覆盖“超过 1000 条被裁剪”导致的漏读，也覆盖缓存为空但 DB 仍有更早内容的情况。
 // 回源查询按当前关注关系联查，取关立即生效；HasMore 由补齐后的真实条数决定，
 // 因此缓存空不会直接返回空页。
-func (s *FollowingStrategy) fallbackFollowingPage(ctx context.Context, viewerID int64, cursor *domfeed.Cursor, page []domfeed.InboxEntry, entries []*domfeed.FeedEntry, count int) ([]*domfeed.FeedEntry, error) {
+func (s *FollowingStrategy) fallbackFollowingPage(ctx context.Context, viewerID int64, cursor *domfeed.Cursor, entries []*domfeed.FeedEntry, count int) ([]*domfeed.FeedEntry, error) {
+	if len(entries) < count {
+		if _, ok := s.repo.(followingVerifier); ok {
+			return s.repo.ListFollowingPage(ctx, viewerID, cursor, count)
+		}
+	}
 	if len(entries) >= count {
+		if v, ok := s.repo.(followingVerifier); ok {
+			matched, err := v.FollowingPageMatches(ctx, viewerID, cursor, entries)
+			if err != nil {
+				return nil, err
+			}
+			if !matched {
+				return s.repo.ListFollowingPage(ctx, viewerID, cursor, count)
+			}
+		}
 		return entries, nil
 	}
-	fallbackCursor := cursor
-	if len(page) > 0 {
-		last := page[len(page)-1]
-		fallbackCursor = &domfeed.Cursor{PublishedAt: last.PublishedAt, ClipID: last.ClipID}
-	}
-
-	loaded, err := s.repo.ListFollowingPage(ctx, viewerID, fallbackCursor, count-len(entries))
+	// 从请求起点补读，缓存内部也可能缺条。
+	loaded, err := s.repo.ListFollowingPage(ctx, viewerID, cursor, count)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +162,14 @@ func (s *FollowingStrategy) fallbackFollowingPage(ctx context.Context, viewerID 
 		seen[entry.ClipID] = true
 		entries = append(entries, entry)
 	}
-	return entries, nil
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.PublishedAt.Equal(b.PublishedAt) {
+			return a.ClipID > b.ClipID
+		}
+		return a.PublishedAt.After(b.PublishedAt)
+	})
+	return entries[:min(count, len(entries))], nil
 }
 
 // loadMergedInbox 读取读者 inbox 与关注中大 V 的 outbox 并合并：

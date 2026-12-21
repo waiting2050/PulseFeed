@@ -170,7 +170,13 @@ async function upload(path, formData) {
   } catch {
     throw new ApiError('网络异常，上传失败，请重试')
   }
-  return readEnvelope(response)
+  try {
+    return await readEnvelope(response)
+  } catch (err) {
+    if (!isAuthError(err) || !getRefreshToken()) throw err
+    await ensureRefresh()
+    throw new ApiError('登录已续期，请重新上传')
+  }
 }
 
 // uploadSingle 是单请求通道：一次 FormData 提交 file + kind，短视频/封面/头像沿用。
@@ -188,9 +194,16 @@ const COMPLETE_POLL_INTERVAL_MS = 2000
 const COMPLETE_POLL_MAX = 15
 const UPLOAD_RECORD_PREFIX = 'pf:upload:'
 
-// uploadFingerprint 以文件名、大小与最后修改时间标识同一份本地文件，支撑刷新后续传。
-function uploadFingerprint(file) {
-  return `${file.name}:${file.size}:${file.lastModified}`
+// 流式计算摘要，避免把整段视频加载到内存。
+async function uploadFingerprint(file, signal) {
+  const { createSHA256 } = await import('hash-wasm')
+  const hash = await createSHA256()
+  const size = 2 * 1024 * 1024
+  for (let start = 0; start < file.size; start += size) {
+    signal?.throwIfAborted()
+    hash.update(new Uint8Array(await file.slice(start, start + size).arrayBuffer()))
+  }
+  return hash.digest()
 }
 
 function readUploadRecord(key) {
@@ -363,7 +376,7 @@ async function completeUpload(uploadId, storageKey, options) {
     try {
       const result = await request(`/uploads/multipart/${uploadId}/complete`, {
         method: 'POST',
-        body: {},
+        body: { sha256: options.sha256 },
         signal,
       })
       clearUploadRecord(storageKey)
@@ -409,7 +422,7 @@ async function runMultipartUpload(file, storageKey, options) {
   if (!state) {
     state = await request('/uploads/multipart', {
       method: 'POST',
-      body: { filename: file.name, kind: FILE_KIND, size: file.size },
+      body: { filename: file.name, kind: FILE_KIND, size: file.size, sha256: options.sha256 },
       signal: options.signal,
     })
     writeUploadRecord(storageKey, {
@@ -440,10 +453,11 @@ async function uploadVideo(file, { onProgress, signal } = {}) {
   if (!file || file.size <= MULTIPART_THRESHOLD_BYTES) {
     return uploadSingle(file, FILE_KIND)
   }
-  const storageKey = `${UPLOAD_RECORD_PREFIX}${uploadFingerprint(file)}`
+  const sha256 = await uploadFingerprint(file, signal)
+  const storageKey = `${UPLOAD_RECORD_PREFIX}${sha256}:${file.name}`
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      return await runMultipartUpload(file, storageKey, { file, onProgress, signal })
+      return await runMultipartUpload(file, storageKey, { file, onProgress, signal, sha256 })
     } catch (err) {
       // 400/403 属终态失败，清理本地上传记录，避免下次选中同一文件时误续传。
       if (err instanceof ApiError && (err.code === 400 || err.code === 403)) {
@@ -515,45 +529,31 @@ async function performRefresh() {
 
 function ensureRefresh() {
   if (refreshing) return refreshing
-  refreshing = performRefresh()
-    .then((data) => {
-      applyPair(data)
-      return replayPending()
-    })
-    .catch((err) => {
-      const queued = pending
-      pending = []
-      if (err instanceof ApiError && err.code === 429) {
-        // 限流：保留本地令牌与用户态，只把错误交回给挂起项。
-        queued.forEach((item) => item.reject(err))
-        return
-      }
-      clearSession()
-      queued.forEach((item) => item.reject(err))
-      forceLogin()
-    })
-    .finally(() => {
-      refreshing = null
-    })
+  refreshing = refreshAndReplay()
   return refreshing
 }
 
-async function replayPending() {
-  const queued = pending
-  pending = []
-  for (const item of queued) {
-    try {
-      item.resolve(await send(item.path, item.opts, accessToken))
-    } catch (err) {
-      if (isAuthError(err)) {
-        // 重放仍 401：放弃整体会话，剩余请求一并失败。
-        clearSession()
-        queued.forEach((rest) => rest.reject(err))
-        forceLogin()
-        return
+async function refreshAndReplay() {
+  try {
+    applyPair(await performRefresh())
+    // New requests can arrive during each send. Drain the live queue and
+    // clear refreshing in the same turn as the final empty check.
+    while (pending.length) {
+      const item = pending.shift()
+      try {
+        item.resolve(await send(item.path, item.opts, accessToken))
+      } catch (err) {
+        item.reject(err)
+        if (isAuthError(err)) throw err
       }
-      item.reject(err) // 业务错误按原样返回
     }
+  } catch (err) {
+    const limited = err instanceof ApiError && err.code === 429
+    if (!limited) clearSession()
+    for (const item of pending.splice(0)) item.reject(err)
+    if (!limited) forceLogin()
+  } finally {
+    refreshing = null
   }
 }
 

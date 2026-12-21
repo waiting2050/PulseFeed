@@ -304,7 +304,11 @@ func (s *Service) loadFeedPage(ctx context.Context, strategy Strategy, req *Feed
 	// count 比页大小多 1，key 还原为页大小以符合 C5 的 limit 语义。
 	// 摘要用规范化游标而不是 req.Cursor 原文：同一逻辑游标的不同文本编码必须落到同一个键，
 	// 否则任意改写游标字符串都会扩散出新的缓存键。签名校验已在 getFeed 完成。
-	digest := pageDigest(strategy.Scene(), req.ViewerID, domfeed.EncodeCursor(cursor), count-1, version)
+	owner := req.ViewerID
+	if strategy.Scene() == domfeed.SceneLatest {
+		owner = 0
+	} // 公共页仅含作品，读者状态在复制后独立组装。
+	digest := pageDigest(strategy.Scene(), owner, domfeed.EncodeCursor(cursor), count-1, version)
 	entries, ok, err := s.cache.GetPage(ctx, digest)
 	if err != nil {
 		// 缓存故障与未命中区分：直接回源且不回填，避免把故障期结果写进缓存。
@@ -412,9 +416,9 @@ func (s *Service) observeCache(result string) {
 }
 
 // needsFeedRateLimit 报告场景是否需要请求级限流：
-// following 与 hot 均不走页缓存，每请求会有多次 DB 查询，是唯一需要入口保护的场景。
+// 关注、热门和推荐均不走页缓存。
 func needsFeedRateLimit(scene domfeed.Scene) bool {
-	return scene == domfeed.SceneFollowing || scene == domfeed.SceneHot
+	return scene == domfeed.SceneFollowing || scene == domfeed.SceneHot || scene == domfeed.SceneForYou
 }
 
 // enforceRateLimit 对 following/hot 做请求级限流：登录读者按用户计数，匿名请求按 IP 计数。
@@ -424,7 +428,7 @@ func (s *Service) enforceRateLimit(ctx context.Context, req *FeedRequest, scene 
 		return nil
 	}
 	// following 未登录会在策略层返回 401，这里不计数，避免把匿名请求当作已授权流量。
-	if scene == domfeed.SceneFollowing && req.ViewerID <= 0 {
+	if (scene == domfeed.SceneFollowing || scene == domfeed.SceneForYou) && req.ViewerID <= 0 {
 		return nil
 	}
 

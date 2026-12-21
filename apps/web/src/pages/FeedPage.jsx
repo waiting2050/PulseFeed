@@ -4,6 +4,7 @@
 // 从详情返回时优先恢复，不再重复请求第一页；游标被服务端判无效时清掉坏数据回到首屏。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useMatch, useNavigate } from 'react-router-dom'
+import Icon from '../components/Icon.jsx'
 import SceneTabs from '../components/SceneTabs.jsx'
 import ClipCard from '../components/ClipCard.jsx'
 import SkeletonCard from '../components/SkeletonCard.jsx'
@@ -28,6 +29,13 @@ const SCENE_HINTS = {
   hot: '按热度排序',
   following: '来自你关注的创作者',
   'for-you': '按兴趣推荐',
+}
+
+const EMPTY_SCENES = {
+  latest: ['还没有作品', '发布一条短视频，开启第一场放映。', '发布作品', 'upload'],
+  following: ['关注流暂时为空', '在最新作品中关注感兴趣的作者，他们的新作品会出现在这里。', '发现作者', 'user'],
+  hot: ['热榜还在等待互动', '先看看最近发布的作品吧。', '浏览最新', 'pulse'],
+  'for-you': ['暂时没有更多推荐', '去最新页看看，播放感兴趣的内容可以帮助改进推荐。', '浏览最新', 'spark'],
 }
 
 const SCENE_KEYS = SCENES.map((entry) => entry.key)
@@ -57,6 +65,7 @@ function normalizeClip(data, clipId) {
     clip_id: Number(data && data.clip_id) || Number(clipId),
     creator_id: data ? data.creator_id : 0,
     title: (data && data.title) || '',
+    description: data?.description || "",
     video_url: (data && data.video_url) || '',
     cover_url: (data && data.cover_url) || '',
     duration_ms: (data && data.duration_ms) || 0,
@@ -91,7 +100,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const [actionError, setActionError] = useState('')
   const [deepItem, setDeepItem] = useState(null)
   const [deepError, setDeepError] = useState('')
-  const deepFetchRef = useRef('')
+  const inList = items.some(item => String(item.clip_id) === clipId)
   const [playingId, setPlayingId] = useState(null)
   // 每次 Feed 请求生成一个 request_id，同批返回的卡片共用，供展示/播放事件按批关联。
   const requestIdRef = useRef(newClientId('feed'))
@@ -167,17 +176,15 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   // 深链兜底：列表里已有该条就直接复用，否则每个 id 只按需拉取一次。
   useEffect(() => {
     if (!clipId) {
-      deepFetchRef.current = ''
       setDeepItem(null)
       setDeepError('')
       return undefined
     }
-    if (items.some((item) => String(item.clip_id) === clipId)) {
+    if (inList) {
       setDeepError('')
       return undefined
     }
-    if (deepFetchRef.current === clipId) return undefined
-    deepFetchRef.current = clipId
+    setDeepItem(null)
     let alive = true
     setDeepError('')
     api
@@ -191,7 +198,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     return () => {
       alive = false
     }
-  }, [clipId, items])
+  }, [clipId, inList])
 
   const patchItem = useCallback((id, patch) => {
     setItems((prev) => prev.map((item) => (item.clip_id === id ? { ...item, ...patch } : item)))
@@ -334,23 +341,27 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     [patchItem],
   )
 
-  const activeItem = clipId
-    ? items.find((item) => String(item.clip_id) === clipId) || deepItem
-    : null
+  const activeIndex = clipId ? items.findIndex((item) => String(item.clip_id) === clipId) : -1
+  const activeItem = clipId ? items[activeIndex] || (String(deepItem?.clip_id) === clipId ? deepItem : null) : null
+
+  function stepDetail(direction) {
+    const next = items[activeIndex + direction]
+    if (activeIndex < 0 || !next) return
+    navigate(`/clip/${next.clip_id}?from=${encodeURIComponent(backPath)}`, { replace: true })
+  }
   const showSkeleton = loadingFirst && items.length === 0
+  const [emptyTitle, emptyHint, emptyAction, emptyIcon] = EMPTY_SCENES[scene]
   const showEmpty = !loadingFirst && !firstError && items.length === 0
 
   return (
     <div className="pf-feed-page">
       <header className="pf-feed-heading">
         <div>
-          <p className="pf-feed-eyebrow">PULSEFEED / DISCOVER</p>
-          <h1>发现内容</h1>
-          <p className="pf-feed-description">探索新鲜内容，关注感兴趣的创作者。</p>
+          <h1>发现</h1>
         </div>
         <button type="button" className="pf-feed-refresh" disabled={loadingFirst || loadingMore || Boolean(clipId)}
           onClick={() => { clearFeedProgress(feedOwner, scene); loadFirstPage(scene) }}>
-          {loadingFirst ? '刷新中…' : '刷新内容'}
+          <Icon name="refresh" size={17} />{loadingFirst ? '刷新中…' : '刷新'}
         </button>
       </header>
       <SceneTabs scenes={SCENES} scene={scene} onChange={handleScene} hint={SCENE_HINTS[scene]} />
@@ -381,18 +392,20 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
       {showEmpty ? (
         <EmptyState
-          title="这个场景还没有内容"
-          description="换个场景看看，或者发布第一条内容。"
-          actionLabel="去发布"
-          onAction={onGoPublish}
+          title={emptyTitle}
+          description={emptyHint}
+          icon={emptyIcon}
+          actionLabel={emptyAction}
+          onAction={scene === 'latest' ? onGoPublish : () => handleScene('latest')}
         />
       ) : null}
 
       {items.length > 0 ? (
         <section className="pf-grid" aria-label="内容列表">
-          {items.map((item) => (
+          {items.map((item, index) => (
             <ClipCard
               key={item.clip_id}
+              rank={scene === 'hot' ? index + 1 : undefined}
               item={item}
               scene={scene}
               busy={false}
@@ -426,8 +439,13 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
       {activeItem ? (
         <DetailSheet
+          scene={scene}
+          requestId={activeItem.request_id || requestIdRef.current}
           key={activeItem.clip_id}
           item={activeItem}
+          index={activeIndex}
+          total={items.length}
+          onStep={stepDetail}
           onClose={closeDetail}
           onLike={toggleLike}
           onSave={toggleSave}

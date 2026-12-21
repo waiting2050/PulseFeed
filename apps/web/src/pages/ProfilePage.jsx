@@ -8,6 +8,7 @@ import EmptyState from '../components/EmptyState.jsx'
 import ErrorBanner from '../components/ErrorBanner.jsx'
 import Spinner from '../components/Spinner.jsx'
 import useApi from '../hooks/useApi.js'
+import { formatDuration, formatTime } from '../lib/format.js'
 import { api } from '../lib/api.js'
 
 const CLIP_LIMIT = 12
@@ -492,6 +493,7 @@ export default function ProfilePage({ me, onMeChange }) {
             </div>
           </div>
           <div className="pf-profile-actions">
+            {isSelf && <button type="button" className="pf-primary-btn" onClick={() => navigate('/publish')}>发布作品</button>}
             {isSelf ? (
               <button type="button" className="pf-ghost-btn" onClick={() => setEditing(true)}>
                 编辑资料
@@ -520,7 +522,7 @@ export default function ProfilePage({ me, onMeChange }) {
       {profile.data ? (
         <section className="pf-profile-clips" aria-labelledby="pf-profile-clips-title">
           <div className="pf-profile-section-head">
-            <h2 id="pf-profile-clips-title">作品</h2>
+            <h2 id="pf-profile-clips-title">{isSelf ? '我的作品' : '发布的作品'}</h2>
             <span className="pf-page-hint">按发布时间倒序</span>
           </div>
 
@@ -535,7 +537,9 @@ export default function ProfilePage({ me, onMeChange }) {
           {clipsError ? <ErrorBanner message={clipsError} onRetry={loadMore} /> : null}
 
           {!firstClips.loading && !firstClips.error && clips.length === 0 ? (
-            <p className="pf-profile-list-state">{isSelf ? '你还没有发布作品。' : '这个用户还没有发布作品。'}</p>
+            <EmptyState icon="play" title={isSelf ? '发布你的第一条作品' : '还没有公开作品'}
+              description={isSelf ? '从一段视频开始，给主页添上第一帧。' : '稍后再来看看。'}
+              actionLabel={isSelf ? '选择视频' : undefined} onAction={() => navigate('/publish')} />
           ) : null}
 
           {clips.length > 0 ? (
@@ -550,8 +554,11 @@ export default function ProfilePage({ me, onMeChange }) {
                     onClick={() => openClip(clip)}
                     aria-label={`查看作品：${title}`}
                   >
-                    <ClipCover clipId={clip.clip_id} title={title} coverUrl={clip.cover_url} />
+                    <ClipCover clipId={clip.clip_id} title={title} coverUrl={clip.cover_url}>
+                      {clip.duration_ms > 0 && <span className="pf-cover-badge">{formatDuration(clip.duration_ms)}</span>}
+                    </ClipCover>
                     <span className="pf-profile-clip-title">{title}</span>
+                    {clip.published_at && <span className="pf-profile-time">{formatTime(clip.published_at)}</span>}
                   </button>
                 )
               })}

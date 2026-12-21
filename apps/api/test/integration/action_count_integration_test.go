@@ -9,6 +9,7 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -64,7 +65,7 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 	})
 
 	repo := infraaction.New(testDB)
-	cache := infracache.NewFeedCache(client, infracache.WithActionStatsReader(infrafeed.New(testDB)))
+	cache := infracache.NewFeedCache(client, infracache.WithActionStatsReader(infrafeed.New(testDB)), infracache.WithActionReader(repo))
 	publisher := syncActionPublisher{worker: appaction.NewActionWorker(repo)}
 	service := appaction.New(repo, appaction.WithAsyncActionPipeline(cache, publisher))
 
@@ -104,5 +105,80 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 		t.Fatalf("清空 Redis 后 DB like_count=%d，期望 102", dbLike)
 	}
 
+	// Expire only this user's keys, keeping the count baseline and shards intact.
+	key := fmt.Sprintf("pf:v1:action:state:%d:9211:LIKE", clipID)
+	expire := func() {
+		t.Helper()
+		for _, k := range []string{key, key + ":version"} {
+			if ttl, err := client.TTL(ctx, k).Result(); err != nil || ttl <= 0 || ttl > 7*24*time.Hour {
+				t.Fatalf("ttl %s %v %v", k, ttl, err)
+			}
+			if !client.Expire(ctx, k, 0).Val() {
+				t.Fatal("missing key", k)
+			}
+		}
+	}
+	// 9211 was cleared by FlushDB. Its prior like must not increment again.
+	for round := 0; round < 5; round++ {
+		ch := make(chan error, 16)
+		for i := 0; i < 16; i++ {
+			go func() {
+				r, e := service.Like(ctx, 9211, clipID, uniqueKey("restore"))
+				if e == nil && r.LikeCount != 102 {
+					e = fmt.Errorf("count=%d", r.LikeCount)
+				}
+				ch <- e
+			}()
+		}
+		for i := 0; i < 16; i++ {
+			if e := <-ch; e != nil {
+				t.Error(e)
+			}
+		}
+		if readDBLikeCount() != 102 {
+			t.Fatal("duplicate like persisted")
+		}
+		expire()
+	}
+	result, err = service.Unlike(ctx, 9211, clipID, uniqueKey("restore-unlike"))
+	if err != nil || result.LikeCount != 101 || readDBLikeCount() != 101 {
+		t.Fatalf("restored unlike: %+v %v", result, err)
+	}
 	t.Logf("计数单一真相验收通过：DB 基线 100 → 点赞 101 → 清空 Redis → 点赞 102，接口与 DB 始终一致")
+}
+
+func TestFallbackRepairAfterRedisClientFailure(t *testing.T) {
+	ctx := context.Background()
+	opts := &redis.Options{Addr: envOr("PULSEFEED_IT_REDIS_ADDR", defaultRedis), DB: 15}
+	up := redis.NewClient(opts)
+	defer up.Close()
+	down := redis.NewClient(opts)
+	_ = down.Close()
+	id := seedClip(t, 9271, "fallback-repair", time.Now(), 1)
+	t.Cleanup(func() {
+		testDB.Delete(&infraaction.ActionModel{}, "clip_id=?", id)
+		testDB.Delete(&infraclip.ClipStatsModel{}, "clip_id=?", id)
+		testDB.Delete(&infraclip.ClipModel{}, "id=?", id)
+	})
+	repo := infraaction.New(testDB)
+	makeCache := func(client *redis.Client) *infracache.FeedCache {
+		return infracache.NewFeedCache(client, infracache.WithActionStatsReader(infrafeed.New(testDB)), infracache.WithActionReader(repo))
+	}
+	cache := makeCache(up)
+	pub := syncActionPublisher{worker: appaction.NewActionWorker(repo, appaction.WithActionCommitTracker(cache))}
+	normal := appaction.New(repo, appaction.WithAsyncActionPipeline(cache, pub))
+	outage := appaction.New(repo, appaction.WithAsyncActionPipeline(makeCache(down), pub))
+	if _, err := normal.Like(ctx, 1, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outage.Unlike(ctx, 1, id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DrainRepairs(ctx, cache.RepairFallback); err != nil {
+		t.Fatal(err)
+	}
+	result, err := normal.Like(ctx, 2, id, "third")
+	if err != nil || result.LikeCount != 1 {
+		t.Fatalf("after recovery %+v err=%v", result, err)
+	}
 }

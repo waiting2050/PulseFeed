@@ -5,6 +5,8 @@ import "context"
 
 // ActionChange 描述一次待落库的行为变更，供批量落库按事件顺序重放。
 type ActionChange struct {
+	RepairCache    bool // Redis 未确认写入，同事务标记待校正。
+	Version        int64
 	UserID         int64
 	ActionType     ActionType
 	Active         bool
@@ -22,7 +24,7 @@ type Repository interface {
 	// SetAction 把行为置为目标状态并维护计数：重复判定交给唯一索引，
 	// 仅状态真正变化时原子调整 pf_clip_stats；返回最新计数。
 	// clip 不存在或非发布态返回 ErrClipNotFound。
-	SetAction(ctx context.Context, userID, clipID int64, actionType ActionType, active bool, idempotencyKey string) (*ActionResult, error)
+	SetAction(ctx context.Context, clipID int64, change ActionChange) (*ActionResult, error)
 	// ApplyBatch 在同一事务内按传入顺序应用同一 clip 的多条行为变更。
 	// 语义与逐条调用 SetAction 等价（幂等判定仍由唯一索引承担），但同一批只对计数行加一次行锁。
 	// 返回结果与 changes 一一对应；clip 不存在或非发布态返回 ErrClipNotFound。

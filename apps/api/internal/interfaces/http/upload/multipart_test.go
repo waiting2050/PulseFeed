@@ -717,11 +717,12 @@ func TestMultipartInitValidation(t *testing.T) {
 		t.Fatalf("超限期望 400，实际 %d", recorder.Code)
 	}
 
-	// 复用：同文件名同大小命中 pending 会话。
-	first := startMultipartSession(t, engine, "reuse.mp4", 8)
+	// 复用：同文件名同大小同摘要命中 pending 会话。
+	created := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart", map[string]any{"filename": "reuse.mp4", "kind": "video", "size": 8, "sha256": strings.Repeat("a", 64)})
+	_, _, first := decodeMultipartEnvelope(t, created)
 	reuseID, _ := first["upload_id"].(string)
 	second := doMultipartJSON(t, engine, http.MethodPost, "/api/uploads/multipart", map[string]any{
-		"filename": "reuse.mp4", "kind": "video", "size": 8,
+		"filename": "reuse.mp4", "kind": "video", "size": 8, "sha256": strings.Repeat("a", 64),
 	})
 	if second.Code != http.StatusOK {
 		t.Fatalf("复用期望 200，实际 %d，body=%s", second.Code, second.Body.String())

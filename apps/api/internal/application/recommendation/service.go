@@ -4,6 +4,7 @@ package apprecommendation
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	domembedding "pulsefeed/internal/domain/embedding"
@@ -44,6 +45,7 @@ type CandidateView struct {
 
 // Service 提供推荐读取用例，只依赖领域端口。
 type Service struct {
+	ranks      RankStore
 	repo       domrecommendation.Repository
 	embeddings EmbeddingReader
 }
@@ -51,6 +53,16 @@ type Service struct {
 // New 创建推荐应用服务。
 func New(repo domrecommendation.Repository, embeddings EmbeddingReader) *Service {
 	return &Service{repo: repo, embeddings: embeddings}
+}
+
+// RankStore 仅固定候选次序和分页边界，作品内容和互动状态仍按请求读取。
+type RankStore interface {
+	SaveRanking(context.Context, int64, time.Time, []domrecommendation.RankedClip) error
+	ReadRanking(context.Context, int64, time.Time) ([]domrecommendation.RankedClip, error)
+}
+
+func NewWithRankStore(repo domrecommendation.Repository, embeddings EmbeddingReader, ranks RankStore) *Service {
+	return &Service{repo: repo, embeddings: embeddings, ranks: ranks}
 }
 
 // Recommend 读取一页 for-you 推荐：
@@ -73,16 +85,36 @@ func (s *Service) Recommend(ctx context.Context, viewerID int64, cursor *domfeed
 		snapshotAt = *cursor.SnapshotAt
 	}
 
-	interest, err := s.interestVector(ctx, viewerID, snapshotAt)
-	if err != nil {
-		return nil, err
-	}
+	saved := cursor != nil && cursor.RankSaved
+	var ranked []domrecommendation.RankedClip
+	if saved {
+		if s.ranks == nil {
+			return nil, domfeed.ErrInvalidCursor
+		}
+		var err error
+		ranked, err = s.ranks.ReadRanking(ctx, viewerID, snapshotAt)
+		if err != nil {
+			return nil, err
+		}
+		if len(ranked) == 0 {
+			return nil, domfeed.ErrInvalidCursor
+		}
+	} else {
+		interest, err := s.interestVector(ctx, viewerID, snapshotAt)
+		if err != nil {
+			return nil, err
+		}
 
-	candidates, err := s.repo.ListCandidates(ctx, viewerID, snapshotAt, candidatePoolSize(limit))
-	if err != nil {
-		return nil, err
+		candidates, err := s.repo.ListCandidates(ctx, viewerID, snapshotAt, candidatePoolSize(limit))
+		if err != nil {
+			return nil, err
+		}
+		ranked = domrecommendation.Rank(candidates, interest, snapshotAt)
+		// 缓存不可用时沿用按时间快照重算的旧路径，不在续页途中改变分页方式。
+		if cursor == nil && len(ranked) > limit && s.ranks != nil {
+			saved = s.ranks.SaveRanking(ctx, viewerID, snapshotAt, ranked) == nil
+		}
 	}
-	ranked := domrecommendation.Rank(candidates, interest, snapshotAt)
 	if cursor != nil {
 		ranked = filterBelow(ranked, cursor.Score, cursor.ClipID)
 	}
@@ -108,10 +140,10 @@ func (s *Service) Recommend(ctx context.Context, viewerID int64, cursor *domfeed
 		anchor := page[len(page)-1]
 		snapshot := snapshotAt
 		result.NextCursor = domfeed.EncodeCursor(&domfeed.Cursor{
-			PublishedAt: anchor.PublishedAt,
-			ClipID:      anchor.ClipID,
-			Score:       anchor.Score,
-			SnapshotAt:  &snapshot,
+			RankSaved: saved, PublishedAt: anchor.PublishedAt,
+			ClipID:     anchor.ClipID,
+			Score:      anchor.Score,
+			SnapshotAt: &snapshot,
 		})
 	}
 	return result, nil
@@ -222,7 +254,7 @@ func (s *Service) interestVector(ctx context.Context, viewerID int64, snapshotAt
 		if !ok {
 			continue
 		}
-		weight := domrecommendation.InterestWeight(clip.PlayCount, clip.CompletedCount)
+		weight := historyWeight(clip, snapshotAt)
 		if weight <= 0 {
 			continue
 		}
@@ -258,4 +290,13 @@ func candidatePoolSize(limit int) int {
 		size = domrecommendation.CandidatePoolMax
 	}
 	return size
+}
+
+// 每七天权重减半。跳过降低同条内容的正反馈权重，不从无播放的曝光推断反感。
+func historyWeight(c domrecommendation.InterestClip, at time.Time) float64 {
+	w := domrecommendation.InterestWeight(c.PlayCount, c.CompletedCount) / (1 + float64(c.SkipCount))
+	if c.LastSeen.IsZero() {
+		return w
+	}
+	return w * math.Exp2(-max(0, at.Sub(c.LastSeen).Hours())/(7*24))
 }

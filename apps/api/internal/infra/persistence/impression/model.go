@@ -31,6 +31,7 @@ func (PlayEventModel) TableName() string {
 
 // ImpressionModel 映射 pf_impressions 表；(viewer_id, clip_id, day) 唯一键支撑按日 upsert 聚合。
 type ImpressionModel struct {
+	SkipCount      int64     `gorm:"column:skip_count;not null;default:0"`
 	ID             int64     `gorm:"column:id;primaryKey;autoIncrement"`
 	ViewerID       int64     `gorm:"column:viewer_id;not null;uniqueIndex:uk_viewer_clip_day,priority:1"`
 	ClipID         int64     `gorm:"column:clip_id;not null;uniqueIndex:uk_viewer_clip_day,priority:2;index:idx_clip_day,priority:1"`

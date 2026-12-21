@@ -67,7 +67,7 @@ func TestMain(m *testing.M) {
 
 	serverDB, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "连接 MySQL 失败（%s）: %v\n", dsn, err)
+		fmt.Fprintf(os.Stderr, "连接 MySQL 失败: %v\n", err)
 		os.Exit(1)
 	}
 	if err := serverDB.Exec("CREATE DATABASE `" + testSchema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci").Error; err != nil {
@@ -109,7 +109,7 @@ func TestMain(m *testing.M) {
 
 	checkRedis(redisAddr)
 	checkRabbitMQ(mqURL)
-	fmt.Printf("integration env ready: schema=%s redis=%s rabbitmq=%s\n", testSchema, redisAddr, mqURL)
+	fmt.Printf("integration env ready: schema=%s redis=%s rabbitmq=ready\n", testSchema, redisAddr)
 
 	code := m.Run()
 
@@ -147,7 +147,7 @@ func checkRedis(addr string) {
 func checkRabbitMQ(url string) {
 	conn, err := amqp.Dial(url)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "RabbitMQ 不可用（%s）: %v\n", url, err)
+		fmt.Fprintf(os.Stderr, "RabbitMQ 不可用: %v\n", err)
 		os.Exit(1)
 	}
 	_ = conn.Close()

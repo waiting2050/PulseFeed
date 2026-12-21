@@ -66,11 +66,11 @@
 
 1. `kind` 白名单、扩展名白名单、`size` 上下限校验——与旧通道同一函数。`size <= 0` 直接 `400`，message 为「素材文件为空，无法上传」；`size` 超过该类别上限（视频 512MB / 图片 20MB）返回 `400`。
 2. 计算 `total_parts = ceil(size / chunk_size)`，末片大小 = `size - (total_parts-1) * chunk_size`；`size` 能被 `chunk_size` 整除时末片恰好等于 `chunk_size`。
-3. 先查复用：同一用户下「同 `filename` + 同 `size` + 状态 `pending`」的会话直接复用，返回其已传分片，避免刷新后重复建会话。复用命中立即返回 `200`，不再执行后续步骤。
+3. 查询同用户、同名、等长且未过期的 pending 会话。只有类型相同且双方提供的 SHA-256 相同才允许复用，命中返回 200。
 4. 复用未命中时，再统计该用户 `status IN (pending, merging)` 的会话数，达到 3 个返回 `429`。
 5. 新建会话，`upload_id` 为 32 位小写十六进制随机串，返回 `chunk_size`、`total_parts` 与空的 `uploaded_parts`。
 
-复用条件本身的风险（同名同大小但内容已被替换时，补传会得到新旧混合文件）见 §12 待拍板 P1；本轮实现不自行增加客户端指纹。
+Web 使用 hash-wasm 每次读取 2 MiB，初始化和完成时均提交摘要。其他客户端省略摘要时会创建新会话，仍可凭原 upload_id 续传。
 
 响应 `201`（新建）/ `200`（复用）：
 
@@ -146,14 +146,10 @@
      - `expired` → `410`。
 2. 检查分片齐全；缺失返回 `409`，`data.reason = "upload_parts_incomplete"`，message 列出缺失分片号（最多 20 个，超出以「等 N 片」表述）。
 3. 按序流式合并到 `<upload_id>/merged.tmp`，同时计算 SHA-256 并累计字节数；总字节数与 `size` 不符返回 `400`。
-4. `sha256` 校验与回填：期望值取请求体 `sha256`，请求体未提供时取会话列的值。请求体提供了值且会话列为空时，条件回填：`UPDATE pf_upload_sessions SET sha256=? WHERE upload_id=? AND sha256 IS NULL`，然后参与本次校验。期望值存在且与实际不符 → `400`（会话置 `failed`，删除临时目录）。
+4. 合并后的摘要须与会话及本次请求中所有已提供的期望值一致，否则返回 400 并标记失败。
 5. 内容硬校验（同旧通道函数，只跑这一次）：视频走 ffprobe 校验时长/长边/编码；图片走真实格式与可解码性。
-6. **落位与状态迁移绑定**：先做条件更新 `UPDATE pf_upload_sessions SET status=completed, url=?, duration_ms=? WHERE upload_id=? AND status=merging`。
-   - 影响行数为 1 → 执行 `os.Rename` 到 `uploads/<kind>/<时间戳>-<随机串><ext>`；rename 失败则尝试条件回滚 `completed → failed`、删除临时目录并返回 `500`。
-   - 影响行数为 0 → 会话已被取消或过期，**不执行 rename**，删除临时目录，按重读到的终态返回 `409` / `410`。
-7. rename 成功后为视频抽首帧封面（ffmpeg 缺失时按既有降级只记 warning），抽帧成功则 `UPDATE pf_upload_sessions SET cover_url=? WHERE upload_id=?`（失败只记日志，按无封面返回），最后删除临时目录。
-
-步骤 6 的 CAS 先于 rename，因此 `completed` 状态会短暂早于文件落位；但 `url` 在这一步之后才随 complete 的响应返回给客户端，外部拿不到该 URL，实际不存在可观测的 404 窗口。
+6. 合并文件先在同一卷内 rename 到随机成品路径，失败时标记失败。再用条件更新将 merging 改为 completed。取消或过期抢占成功时，合并方删除自己生成的成品。进程在两步间退出可能留下未引用文件。
+7. 为视频提取封面并写回，最后清理临时目录。
 
 响应 `201`，与旧端点**完全同构**：
 
@@ -188,7 +184,7 @@
                           merging 卡住 >30min（清扫兜底）──▶ failed
 ```
 
-`completed` / `failed` / `canceled` / `expired` 为终态；终态会话的 `complete` 按上表返回已存结果或 `409` / `410`。`merging → completed` 与成品 rename 由同一次条件更新绑定：更新失败的一方不落位。`merging → canceled` 与 `merging → expired` 都可能被取消/惰性过期抢占，合并侧必须以条件更新的结果为准。
+`completed` / `failed` / `canceled` / `expired` 为终态；终态会话的 `complete` 按上表返回已存结果或 `409` / `410`。成品落位后按状态条件更新，处理方式见 §4.4。
 
 ## 5. 落盘与元数据
 
@@ -285,7 +281,7 @@ uploads/
 - 同一 upload 并发写同一分片：后到者覆盖，内容相同则为等价操作；内容不同由整文件哈希（若提供）或最终 ffprobe 兜底。
 - 同一 upload 并发 complete：`UPDATE ... WHERE status=0` 的受影响行数决定唯一赢家；失败方重读状态，按 §4.4 步骤 1 的分支返回 `200` / `409(upload_merging)` / `409(upload_terminal_state)` / `410`。
 - 同一用户并发上传：init 时先查复用，未命中再统计 `status IN (0,1)` 的会话数，超过 3 个返回 `429`。计数与插入非原子，极小概率多出 1 个会话，接受该偏差（副作用仅为多占一份临时空间，且被 TTL 兜底）。
-- 取消与合并的竞争：取消先做 `pending/merging → canceled` 的 CAS，成功后才删目录；合并在 rename 之前做 `merging → completed` 的条件 CAS（§4.4 步骤 6），两者只有一个能成功。CAS 失败的一方不落位、不删除对方仍在使用的文件，并按重读到的终态返回。合并侧读分片或写 `merged.tmp` 遇到 `ENOENT` 时视为已被取消，静默中止并清理，不返回 `500`。
+- 取消与合并通过状态条件更新决定归属，合并方只有成功提交 completed 后才返回成品地址。
 
 ## 8. 前端方案
 
@@ -318,12 +314,12 @@ uploads/
 
 ### 8.4 刷新后续传
 
-- 选中文件时以 `${name}:${size}:${lastModified}` 作为指纹，在 `sessionStorage` 的 `pf:upload:<fingerprint>` 下保存 `{ uploadId, kind, size, chunkSize, totalParts, uploadedParts }`（与 Feed 进度持久化同一种存储，页面级、不长期驻留）。
+- 选中文件时以 `<sha256>:<name>` 作为指纹，在 `sessionStorage` 的 `pf:upload:<fingerprint>` 下保存 `{ uploadId, kind, size, chunkSize, totalParts, uploadedParts }`（与 Feed 进度持久化同一种存储，页面级、不长期驻留）。
 - 重新选到同一文件时先 `GET /api/uploads/multipart/:uploadId`：
   - `pending` → 只补传缺失分片；
   - `completed` → 直接拿 `url / cover_url / duration_ms` 进入发布；
   - `404/410` → 清理本地记录并重新 init。
-- **`404/410` 的复用死循环风险**：若旧会话在服务端仍是 `pending`，重新 init 会命中复用条件（同 filename + 同 size）拿回同一个会话，形成「404/410 → init → 又是它」的循环。可选路径有两条——先 `DELETE` 旧会话再 init，或 init 带 `force_new` 跳过复用；这属于产品决策，见 §12 待拍板 P2，本轮不自行采用。
+- **`404/410` 的复用死循环风险**：若旧会话在服务端仍是 `pending`，重新 init 会命中复用条件（同 filename、size、kind 和 sha256）拿回同一个会话，形成「404/410 → init → 又是它」的循环。可选路径有两条——先 `DELETE` 旧会话再 init，或 init 带 `force_new` 跳过复用；这属于产品决策，见 §12 待拍板 P2，本轮不自行采用。
 - complete 成功、用户主动放弃、或 `400/403` 终态失败时清理该键。
 
 ### 8.5 取消
@@ -351,7 +347,7 @@ V1 不新增「放弃上传」按钮；离开页面不自动取消（否则刷�
 
 **不做**
 
-- **秒传**：需要客户端整文件哈希。浏览器侧 `crypto.subtle.digest` 必须一次性读入整个文件（512MB 在移动端不可接受），引入流式哈希库则要新增前端依赖，违反现有「不新增依赖」约定；同时跨用户内容复用会带来「一方删除导致另一方文件失效」的引用计数问题。本轮服务端合并时计算的 SHA-256 只用于本次完整性校验、不落库；`pf_upload_sessions.sha256` 始终只存客户端期望值（init 提供，或 complete 补交时为空则回填），为后续秒传保留语义一致的字段。
+- 跨用户秒传需要独立处理内容引用计数和删除语义，目前仅支持同一用户续传。
 - 图片分片、分片级哈希、断点续传的服务端主动推送、多副本分布式清扫、对象存储直传。
 
 ## 11. 验收与测试计划
@@ -383,16 +379,7 @@ V1 不新增「放弃上传」按钮；离开页面不自动取消（否则刷�
 
 ## 12. 待拍板
 
-以下两条属于产品决策，文档只记录风险与可选路径，本轮实现不自行采用其中任何一种。
-
-**P1. 会话复用是否引入客户端指纹**
-
-- 现状设计：同 `filename` + 同 `size` + `pending` 即复用（§4.1）。
-- 风险：用户修改了同名同大小文件的少量内容后重新上传，复用时只补传缺失分片，最终会得到新旧内容混合的文件；若客户端未提供整文件 `sha256`，服务端只能靠 ffprobe / 图片解码兜住「文件损坏」，无法发现「能解码但内容混合」。
-- 可选路径：
-  1. 维持现状，靠可选 `sha256` 兜底；用户不提供时风险由客户端承担。
-  2. init 增加客户端指纹字段（`lastModified` 或 `sha256`），指纹不一致一律新建会话，不做复用。
-- 需要拍板：选 1 还是 2；若选 2，指纹取什么（`lastModified` 轻量但可伪造，`sha256` 准确但计算成本高）。
+同名文件复用已采用整文件摘要校验，见 §4.1。
 
 **P2. `404/410` 后重新初始化的路径**
 

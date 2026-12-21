@@ -28,34 +28,20 @@ export default function LoginPage({
               Pulse<em>Feed</em>
             </span>
           </div>
-          <h1>把此刻的灵感，变成下一帧。</h1>
-          <p className="pf-stage-lead">一个轻量的内容流产品：浏览、发布、互动与播放偏好，都收在同一处。</p>
-          <ul className="pf-stage-list">
-            <li>
-              <span className="pf-dot" />
-              <span>
-                <b>四个场景</b>，随时切换最新、热门、关注与推荐。
-              </span>
-            </li>
-            <li>
-              <span className="pf-dot" />
-              <span>
-                <b>沉浸浏览</b>，16:9 封面与暗色界面让内容本身成为焦点。
-              </span>
-            </li>
-            <li>
-              <span className="pf-dot" />
-              <span>
-                <b>即时互动</b>，点赞、收藏与评论都无需等待页面刷新。
-              </span>
-            </li>
-          </ul>
+          <h1>每一帧，<br />都有回响。</h1>
+          <p className="pf-stage-lead">发现喜欢的作品，分享自己的视角。</p>
+          <svg className="pf-signal" aria-hidden="true" viewBox="0 0 600 310" preserveAspectRatio="none">
+            {Array.from({ length: 46 }, (_, i) => (
+              <path key={i} d={`M-10 ${178 + i * 2} C140 ${290 - i * 4}, 140 ${-100 + i * 8}, 315 ${130 + i * 2} S500 ${240 - i * 5}, 610 ${28 + i * 3}`}
+                fill="none" stroke={`hsl(${343 + i * 0.9} 98% 67%)`} strokeWidth="1.6" />
+            ))}
+          </svg>
         </section>
 
         <section className="pf-login-card" aria-labelledby="pf-login-title">
           <h2 id="pf-login-title">{mode === 'login' ? '欢迎回来' : '创建账号'}</h2>
           <p className="pf-login-sub">
-            {mode === 'login' ? '登录后即可浏览内容流并参与互动。' : '注册完成后会自动登录。'}
+            {mode === 'login' ? '登录后，继续探索你的短视频。' : '注册完成后会自动登录。'}
           </p>
 
           <div className="pf-seg" role="tablist" aria-label="登录或注册">

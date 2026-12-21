@@ -3,11 +3,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"log"
 	"os"
 	"os/signal"
+	"pulsefeed/internal/domain/messaging"
 	"syscall"
+	"time"
 
 	appclip "pulsefeed/internal/application/clip"
 	appdlq "pulsefeed/internal/application/dlq"
@@ -75,12 +78,14 @@ func main() {
 
 	// 发布扇出与互动热度共用同一个 Redis 缓存实现。
 	redisClient := infracache.New(cfg.Redis)
-	feedCache := infracache.NewFeedCache(redisClient)
+	feedCache := infracache.NewFeedCache(redisClient, infracache.WithActionStatsReader(infrafeed.New(gormDB)))
 
 	// 互动落库 Worker：热度分钟桶在 DB 提交成功后累加，写入失败只记日志与指标，
 	// 不影响消息 ack（DB 状态已幂等，重投也无法补写热度）。
-	actionWorker := appaction.NewActionWorker(infraaction.New(gormDB),
+	actionRepo := infraaction.New(gormDB)
+	actionWorker := appaction.NewActionWorker(actionRepo,
 		appaction.WithActionHotScoreRecorder(feedCache),
+		appaction.WithActionCommitTracker(feedCache),
 		appaction.WithActionWorkerMetrics(workerMetrics),
 	)
 
@@ -113,6 +118,24 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go feedCache.RunActionRepairs(ctx)
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				work, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := actionRepo.DrainRepairs(work, feedCache.RepairFallback)
+				cancel()
+				if err != nil {
+					log.Printf("同步降级缓存修复失败: %v", err)
+				}
+			}
+		}
+	}()
 
 	go func() {
 		if err := inframetrics.RunServer(*metricsAddr, workerMetrics.Registry()); err != nil {
@@ -129,7 +152,7 @@ func main() {
 		cfg.RabbitMQ.PlayEventRecordedQueue: appimpression.TopicPlayRecorded,
 	})
 	handleDeadLetter := func(ctx context.Context, message inframq.DeadLetter) error {
-		return dlqConsumer.Handle(ctx, appdlq.Message{
+		err := dlqConsumer.Handle(ctx, appdlq.Message{
 			SourceQueue: message.SourceQueue,
 			Reason:      message.Reason,
 			Attempts:    message.Attempts,
@@ -137,6 +160,24 @@ func main() {
 			MessageID:   message.MessageID,
 			Payload:     message.Payload,
 		})
+		if err != nil || message.SourceQueue != cfg.RabbitMQ.ActionChangedQueue || message.Reason != inframq.DeadReasonExhausted {
+			return err
+		}
+		// 仅重放有版本的暂时性失败；终态和旧格式保留归档。
+		var event appaction.ActionChanged
+		if json.Unmarshal(message.Payload, &event) != nil || event.Version <= 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+		err = actionWorker.Handle(ctx, message.Payload)
+		if messaging.IsPermanent(err) {
+			return nil
+		}
+		return err
 	}
 
 	// 四个消费者各自持有独立 AMQP 通道并发消费，outbox relay 独立轮询；任一消费者异常退出即终止进程。

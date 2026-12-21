@@ -78,11 +78,15 @@ func (r *Relay) Run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if err := r.Drain(ctx); err != nil {
+		full, err := r.drain(ctx)
+		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			log.Printf("warning: outbox relay 本轮派发失败: %v", err)
+		}
+		if full && ctx.Err() == nil {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -96,10 +100,14 @@ func (r *Relay) Run(ctx context.Context) error {
 // 重复投递不会破坏业务：消息携带稳定的 event_id，下游扇出使用 ZADD、向量使用 upsert，
 // 同一事件多次到达只产生一次业务效果。
 func (r *Relay) Drain(ctx context.Context) error {
+	_, err := r.drain(ctx)
+	return err
+}
+func (r *Relay) drain(ctx context.Context) (bool, error) {
 	now := r.now()
 	events, err := r.store.ListPending(ctx, now, r.batch)
 	if err != nil {
-		return fmt.Errorf("读取待投递 outbox 事件失败: %w", err)
+		return false, fmt.Errorf("读取待投递 outbox 事件失败: %w", err)
 	}
 
 	for _, event := range events {
@@ -108,7 +116,7 @@ func (r *Relay) Drain(ctx context.Context) error {
 			reason := fmt.Sprintf("未配置 topic %q 的投递路由", event.Topic)
 			log.Printf("error: outbox 事件 %s 无法投递，标记为 failed: %s", event.EventID, reason)
 			if err := r.store.MarkFailed(ctx, event.ID, event.Attempts+1, now, reason, true); err != nil {
-				return fmt.Errorf("标记 outbox 事件 %s 失败: %w", event.EventID, err)
+				return false, fmt.Errorf("标记 outbox 事件 %s 失败: %w", event.EventID, err)
 			}
 			continue
 		}
@@ -125,20 +133,20 @@ func (r *Relay) Drain(ctx context.Context) error {
 					event.EventID, attempts, MaxPublishAttempts, backoff, err)
 			}
 			if markErr := r.store.MarkFailed(ctx, event.ID, attempts, now.Add(backoff), err.Error(), exhausted); markErr != nil {
-				return fmt.Errorf("记录 outbox 事件 %s 投递失败结果出错: %w", event.EventID, markErr)
+				return false, fmt.Errorf("记录 outbox 事件 %s 投递失败结果出错: %w", event.EventID, markErr)
 			}
 			// 保持写入顺序：前一条未确认成功前不再投递后续事件。
-			return nil
+			return false, nil
 		}
 
 		if err := r.store.MarkPublished(ctx, event.ID, r.now()); err != nil {
 			// 已确认到 broker 但标记失败：下一轮会重复投递，下游按 event_id 幂等。
-			return fmt.Errorf("标记 outbox 事件 %s 已发送失败: %w", event.EventID, err)
+			return false, fmt.Errorf("标记 outbox 事件 %s 已发送失败: %w", event.EventID, err)
 		}
 		log.Printf("outbox 事件已投递: event_id=%s topic=%s exchange=%s routing=%s",
 			event.EventID, event.Topic, route.Exchange, route.RoutingKey)
 	}
-	return nil
+	return len(events) == r.batch, nil
 }
 
 // retryBackoff 计算指数退避：1s、2s、4s……最长 1 分钟。

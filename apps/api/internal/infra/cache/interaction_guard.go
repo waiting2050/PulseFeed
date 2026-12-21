@@ -45,14 +45,9 @@ func (g *InteractionGuard) allow(ctx context.Context, key string, limit int) (bo
 	if g == nil || g.client == nil {
 		return true, 0, nil
 	}
-	count, err := g.client.Incr(ctx, key).Result()
+	count, err := incrementWindow(ctx, g.client, key, interactionWindow)
 	if err != nil {
 		return true, 0, err
-	}
-	if count == 1 {
-		if err := g.client.Expire(ctx, key, interactionWindow).Err(); err != nil {
-			return true, 0, err
-		}
 	}
 	if count > int64(limit) {
 		retryAfter, err := g.client.TTL(ctx, key).Result()

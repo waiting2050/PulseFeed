@@ -173,6 +173,9 @@ func (h *Handler) InitMultipart(c *gin.Context) {
 	h.maybeSweep(ctx)
 
 	reusable, err := h.multipart.FindReusable(ctx, userID, req.Filename, req.Size, time.Now().Add(-sessionTTL))
+	if err == nil && (req.SHA256 == "" || reusable.SHA256 != req.SHA256 || reusable.Kind != kind) {
+		err = domupload.ErrSessionNotFound
+	}
 	if err == nil {
 		parts, listErr := h.multipart.ListPartNumbers(ctx, reusable.UploadID)
 		if listErr != nil {
@@ -514,7 +517,7 @@ func (h *Handler) CompleteMultipart(c *gin.Context) {
 			log.Printf("warning: 回填 sha256 失败 (upload_id=%s): %v", uploadID, err)
 		}
 	}
-	if expected != "" && !strings.EqualFold(expected, actualSHA) {
+	if (session.SHA256 != "" && session.SHA256 != actualSHA) || (expected != "" && !strings.EqualFold(expected, actualSHA)) {
 		h.failMerge(c, session, "文件内容校验失败（SHA-256 不符）", http.StatusBadRequest)
 		return
 	}
@@ -526,7 +529,7 @@ func (h *Handler) CompleteMultipart(c *gin.Context) {
 		return
 	}
 
-	// 条件更新绑定「状态迁移」与「落位」：0 行说明已被取消/过期抢占，不执行 rename。
+	// 先落位，再提交完成状态。若其他终态已抢占，清理本次生成的文件。
 	filename := fmt.Sprintf("%s-%s%s", time.Now().Format("20060102150405"), randomSuffix(), ext)
 	destDir := filepath.Join(h.uploadDir, session.Kind)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
@@ -535,6 +538,13 @@ func (h *Handler) CompleteMultipart(c *gin.Context) {
 		return
 	}
 	url := "/uploads/" + session.Kind + "/" + filename
+	dest := filepath.Join(destDir, filename)
+	if err := os.Rename(filepath.Join(dir, mergedFileName), dest); err != nil {
+		log.Printf("warning: 成品落位失败 (upload_id=%s): %v", uploadID, err)
+		h.failMerge(c, session, "保存上传文件失败", http.StatusInternalServerError)
+		return
+	}
+
 	completed, err := h.multipart.MarkCompleted(ctx, uploadID, url, durationMS)
 	if err != nil {
 		log.Printf("warning: 置完成状态失败 (upload_id=%s): %v", uploadID, err)
@@ -542,6 +552,7 @@ func (h *Handler) CompleteMultipart(c *gin.Context) {
 		return
 	}
 	if !completed {
+		_ = os.Remove(dest)
 		h.purgeTempDir(uploadID)
 		freshSession, getErr := h.multipart.GetSession(ctx, uploadID)
 		if getErr != nil {
@@ -550,17 +561,6 @@ func (h *Handler) CompleteMultipart(c *gin.Context) {
 			return
 		}
 		h.respondSessionState(c, freshSession)
-		return
-	}
-
-	dest := filepath.Join(destDir, filename)
-	if err := os.Rename(filepath.Join(dir, mergedFileName), dest); err != nil {
-		log.Printf("warning: 成品落位失败 (upload_id=%s): %v", uploadID, err)
-		if _, revertErr := h.multipart.RevertCompletedToFailed(ctx, uploadID, "保存上传文件失败"); revertErr != nil {
-			log.Printf("warning: 回滚完成状态失败 (upload_id=%s): %v", uploadID, revertErr)
-		}
-		h.purgeTempDir(uploadID)
-		fail(c, http.StatusInternalServerError, "保存上传文件失败")
 		return
 	}
 
