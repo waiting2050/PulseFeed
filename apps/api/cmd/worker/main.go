@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	appclip "pulsefeed/internal/application/clip"
 	appdlq "pulsefeed/internal/application/dlq"
@@ -80,7 +81,8 @@ func main() {
 
 	// 互动落库 Worker：热度分钟桶在 DB 提交成功后累加，写入失败只记日志与指标，
 	// 不影响消息 ack（DB 状态已幂等，重投也无法补写热度）。
-	actionWorker := appaction.NewActionWorker(infraaction.New(gormDB),
+	actionRepo := infraaction.New(gormDB)
+	actionWorker := appaction.NewActionWorker(actionRepo,
 		appaction.WithActionHotScoreRecorder(feedCache),
 		appaction.WithActionCommitTracker(feedCache),
 		appaction.WithActionWorkerMetrics(workerMetrics),
@@ -116,6 +118,25 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go feedCache.RunActionRepairs(ctx)
+	if feedCache.Enabled() {
+		go func() {
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					work, cancel := context.WithTimeout(ctx, 5*time.Second)
+					err := actionRepo.DrainRepairs(work, feedCache.RepairFallback)
+					cancel()
+					if err != nil {
+						log.Printf("同步降级缓存修复失败: %v", err)
+					}
+				}
+			}
+		}()
+	}
 
 	go func() {
 		if err := inframetrics.RunServer(*metricsAddr, workerMetrics.Registry()); err != nil {

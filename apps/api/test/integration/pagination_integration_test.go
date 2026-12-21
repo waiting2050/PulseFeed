@@ -15,6 +15,7 @@ import (
 	appfeed "pulsefeed/internal/application/feed"
 	domfeed "pulsefeed/internal/domain/feed"
 	infraaccount "pulsefeed/internal/infra/persistence/account"
+	infraclip "pulsefeed/internal/infra/persistence/clip"
 	infrafeed "pulsefeed/internal/infra/persistence/feed"
 )
 
@@ -143,4 +144,34 @@ func TestLatestPaginationCursorBoundary(t *testing.T) {
 	}
 
 	t.Logf("分页验收通过：页数=%d 每页条数=%v 总数=%d，且页边界跨分钟", page, pageSizes, len(collected))
+}
+
+func TestHotCrossSecond(t *testing.T) {
+	ctx := context.Background()
+	ids := []int64{}
+	t.Cleanup(func() {
+		if len(ids) > 0 {
+			testDB.Delete(&infraclip.ClipStatsModel{}, "clip_id IN ?", ids)
+			testDB.Delete(&infraclip.ClipModel{}, "id IN ?", ids)
+		}
+	})
+	for i := 0; i < 3; i++ {
+		id := seedClip(t, 9743, fmt.Sprintf("hot-clock-%d", i), time.Now().Add(-time.Hour), 1)
+		ids = append(ids, id)
+		if err := testDB.Create(&infraclip.ClipStatsModel{ClipID: id, LikeCount: int64(3000000 - i*1000000)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := appfeed.New(infrafeed.New(testDB), appfeed.WithHotStrategy(nil))
+	req := &appfeed.FeedRequest{Scene: "hot", Limit: 1}
+	for i, want := range ids {
+		if i == 1 {
+			time.Sleep(1100 * time.Millisecond)
+		}
+		page, err := svc.GetFeed(ctx, req)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ClipID != want {
+			t.Fatalf("page %d want %d got %+v err=%v", i, want, page, err)
+		}
+		req.Cursor = page.NextCursor
+	}
 }

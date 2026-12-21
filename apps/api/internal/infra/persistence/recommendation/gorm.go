@@ -28,6 +28,8 @@ type candidateRow struct {
 
 // interestRow 是兴趣行为聚合的行映射：同一 clip 跨日曝光合并后的播放/完播计数。
 type interestRow struct {
+	SkipCount      int64
+	LastSeen       time.Time
 	ClipID         int64 `gorm:"column:clip_id"`
 	PlayCount      int64 `gorm:"column:play_count"`
 	CompletedCount int64 `gorm:"column:completed_count"`
@@ -70,7 +72,7 @@ func (r *Repository) ListCandidates(ctx context.Context, viewerID int64, snapsho
 	impressionSince := snapshotAt.Add(-time.Duration(domrecommendation.ImpressionWindowDays) * 24 * time.Hour)
 
 	var rows []candidateRow
-	err := r.db.WithContext(ctx).
+	base := r.db.WithContext(ctx).
 		Table("pf_clips AS c").
 		Select("c.id, c.creator_id, c.published_at, "+
 			"COALESCE(s.like_count, 0) AS like_count, COALESCE(s.save_count, 0) AS save_count, "+
@@ -88,13 +90,32 @@ func (r *Repository) ListCandidates(ctx context.Context, viewerID int64, snapsho
 			viewerID, dominteraction.ActionLike, dominteraction.ActionSave, dominteraction.StatusActive).
 		Where("NOT EXISTS (SELECT 1 FROM pf_impressions i WHERE i.viewer_id = ? AND i.clip_id = c.id "+
 			"AND i.last_played_at >= ? AND i.last_played_at <= ?)", viewerID, impressionSince, snapshotAt).
-		Order("hot_score DESC, c.published_at DESC, c.id DESC").
+		Session(&gorm.Session{})
+	// 先召回热度候选，池子已满时为近期作品保留最多五分之一的位置。
+	err := base.Order("hot_score DESC, c.published_at DESC, c.id DESC").
 		Limit(limit).
 		Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 
+	if len(rows) == limit && limit >= 5 {
+		var recent []candidateRow
+		if err := base.Order("c.published_at DESC,c.id DESC").Limit(limit / 5).Scan(&recent).Error; err != nil {
+			return nil, err
+		}
+		seen := make(map[int64]bool, limit)
+		merged := make([]candidateRow, 0, limit)
+		for _, group := range [][]candidateRow{rows[:limit-limit/5], recent, rows[limit-limit/5:]} {
+			for _, row := range group {
+				if !seen[row.ID] && len(merged) < limit {
+					merged = append(merged, row)
+					seen[row.ID] = true
+				}
+			}
+		}
+		rows = merged
+	}
 	candidates := make([]domrecommendation.Candidate, 0, len(rows))
 	for i := range rows {
 		candidate := domrecommendation.Candidate{
@@ -117,10 +138,10 @@ func (r *Repository) ListInterestClips(ctx context.Context, viewerID int64, sinc
 	var rows []interestRow
 	err := r.db.WithContext(ctx).
 		Table("pf_impressions AS i").
-		Select("i.clip_id, SUM(i.play_count) AS play_count, SUM(i.completed_count) AS completed_count").
+		Select("i.clip_id, SUM(i.play_count) AS play_count, SUM(i.completed_count) AS completed_count, SUM(i.skip_count) AS skip_count, MAX(i.last_played_at) AS last_seen").
 		Joins("JOIN pf_clip_embeddings e ON e.clip_id = i.clip_id").
 		Where("i.viewer_id = ? AND i.last_played_at >= ? AND i.last_played_at <= ?", viewerID, since, until).
-		Group("i.clip_id").
+		Group("i.clip_id").Having("SUM(i.play_count)+SUM(i.completed_count)>0").
 		Order("MAX(i.last_played_at) DESC").
 		Limit(limit).
 		Scan(&rows).Error
@@ -131,6 +152,7 @@ func (r *Repository) ListInterestClips(ctx context.Context, viewerID int64, sinc
 	clips := make([]domrecommendation.InterestClip, 0, len(rows))
 	for i := range rows {
 		clips = append(clips, domrecommendation.InterestClip{
+			SkipCount: rows[i].SkipCount, LastSeen: rows[i].LastSeen,
 			ClipID:         rows[i].ClipID,
 			PlayCount:      rows[i].PlayCount,
 			CompletedCount: rows[i].CompletedCount,

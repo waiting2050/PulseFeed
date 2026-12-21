@@ -207,9 +207,7 @@ func TestFollowingReadsAllOutboxesInOneBatch(t *testing.T) {
 	}
 }
 
-// TestFollowingFallbackUsesLastCacheEntryCursor 验证缓存与 DB 混合时，
-// 回源游标取缓存页最后一条，避免重复返回已读内容。
-func TestFollowingFallbackUsesLastCacheEntryCursor(t *testing.T) {
+func TestFollowingFallbackChecksWholePage(t *testing.T) {
 	ctx := context.Background()
 	repo := newFallbackFollowingRepo(40)
 	publishedAt := time.Date(2026, 3, 1, 13, 0, 0, 0, time.UTC)
@@ -229,7 +227,7 @@ func TestFollowingFallbackUsesLastCacheEntryCursor(t *testing.T) {
 	if result.Items[0].ClipID != 100 {
 		t.Fatalf("缓存条目应排在最前，实际首条 clip=%d", result.Items[0].ClipID)
 	}
-	if repo.lastCursor == nil || repo.lastCursor.ClipID != 100 || !repo.lastCursor.PublishedAt.Equal(publishedAt) {
-		t.Fatalf("回源游标应取缓存页最后一条，实际 %+v", repo.lastCursor)
+	if repo.lastCursor != nil {
+		t.Fatalf("首屏应从头回源，实际 %+v", repo.lastCursor)
 	}
 }

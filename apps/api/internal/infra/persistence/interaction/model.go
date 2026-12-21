@@ -5,6 +5,7 @@ import "time"
 
 // ActionModel 映射 pf_actions 表；(user_id, clip_id, action_type) 唯一索引保证同一行为只有一行。
 type ActionModel struct {
+	RepairCache    bool      `gorm:"column:repair_cache;not null;default:false;index:idx_action_repair"`
 	Version        int64     `gorm:"column:action_version;not null;default:0"`
 	ID             int64     `gorm:"column:id;primaryKey;autoIncrement"`
 	UserID         int64     `gorm:"column:user_id;not null;uniqueIndex:uk_user_clip_type,priority:1;index:idx_user_type_status,priority:1"`

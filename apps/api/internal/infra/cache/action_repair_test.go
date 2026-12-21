@@ -105,3 +105,57 @@ func TestExpiredActionRestoresVersionAndState(t *testing.T) {
 		}
 	}
 }
+
+func TestFallbackRepairPreservesNewerIntent(t *testing.T) {
+	ctx := context.Background()
+	reader := newFakeActionStats()
+	reader.set(11, 0, 0)
+	c, _ := newActionTestCache(t, WithActionStatsReader(reader))
+	a, err := c.SetActionState(ctx, 7, 11, dom.ActionLike, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := dom.ActionChange{UserID: 7, ActionType: dom.ActionLike, Version: a.Version}
+	if err := c.ActionsCommitted(ctx, 11, []dom.ActionChange{ch}); err != nil {
+		t.Fatal(err)
+	}
+	ch.Version++
+	if err := c.RepairFallback(ctx, 11, ch); err != nil {
+		t.Fatal(err)
+	}
+	b, err := c.SetActionState(ctx, 8, 11, dom.ActionLike, true)
+	if err != nil || b.LikeCount != 1 {
+		t.Fatalf("stale count %+v %v", b, err)
+	}
+	newer, err := c.SetActionState(ctx, 7, 11, dom.ActionLike, true)
+	if err != nil || !newer.Changed {
+		t.Fatalf("stale user %+v %v", newer, err)
+	}
+	if err := c.RepairFallback(ctx, 11, ch); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.SetActionState(ctx, 7, 11, dom.ActionLike, true)
+	if err != nil || again.Changed {
+		t.Fatalf("newer intent overwritten %+v %v", again, err)
+	}
+}
+func TestRankSnapshotStable(t *testing.T) {
+	now := time.Now()
+	c, _ := newHotTestCache(t, func() time.Time { return now })
+	ctx := context.Background()
+	if err := c.RecordHotScore(ctx, 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	_, at, err := c.HotSnapshot(ctx, nil)
+	if err != nil || at == nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := c.RecordHotScore(ctx, 2, 8); err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := c.HotSnapshot(ctx, at)
+	if err != nil || len(old) != 1 || old[0].ClipID != 1 {
+		t.Fatalf("snapshot changed %+v %v", old, err)
+	}
+}

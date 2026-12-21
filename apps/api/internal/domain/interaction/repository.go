@@ -5,6 +5,7 @@ import "context"
 
 // ActionChange 描述一次待落库的行为变更，供批量落库按事件顺序重放。
 type ActionChange struct {
+	RepairCache    bool // Redis 未确认写入，同事务标记待校正。
 	Version        int64
 	UserID         int64
 	ActionType     ActionType

@@ -5,6 +5,7 @@ package appfeed
 import (
 	"context"
 	"log"
+	"time"
 
 	appobservability "pulsefeed/internal/application/observability"
 	domfeed "pulsefeed/internal/domain/feed"
@@ -63,11 +64,32 @@ func (s *HotStrategy) Cacheable() bool {
 // Load 读取一页热榜：优先用 Redis 分钟桶窗口，条目经卡片/计数批量水合后按 (score, clip_id) 游标截取；
 // 缓存不可用或窗口为空时回源 DB。
 func (s *HotStrategy) Load(ctx context.Context, _ *FeedRequest, cursor *domfeed.Cursor, count int) (*Page, error) {
+	if cursor != nil && cursor.HotSource == "db" {
+		return s.loadFromDB(ctx, cursor, count, "snapshot")
+	}
 	if s.cache == nil || !s.cache.Enabled() {
+		if cursor != nil && cursor.HotSource == "redis" {
+			return nil, domfeed.ErrInvalidCursor
+		}
 		return s.loadFromDB(ctx, cursor, count, "cache_disabled")
 	}
 
-	items, err := s.cache.ListHotWindow(ctx)
+	var items []domfeed.HotItem
+	var err error
+	var snapshot *time.Time
+	if sc, ok := s.cache.(interface {
+		HotSnapshot(context.Context, *time.Time) ([]domfeed.HotItem, *time.Time, error)
+	}); ok {
+		if cursor != nil && cursor.HotSource == "redis" {
+			snapshot = cursor.SnapshotAt
+		}
+		items, snapshot, err = sc.HotSnapshot(ctx, snapshot)
+		if cursor != nil && cursor.HotSource == "redis" && (err != nil || len(items) == 0) {
+			return nil, domfeed.ErrInvalidCursor
+		}
+	} else {
+		items, err = s.cache.ListHotWindow(ctx)
+	}
 	if err != nil {
 		// 缓存层已区分故障与空窗口：故障一律回源 DB，并记 error 指标而不是 empty_window。
 		log.Printf("feed hot=fallback_db reason=cache_error err=%v", err)
@@ -101,7 +123,18 @@ func (s *HotStrategy) Load(ctx context.Context, _ *FeedRequest, cursor *domfeed.
 		})
 		page.HasMore = true
 	}
+	if snapshot != nil {
+		stampHot(page, snapshot, "redis")
+	}
 	return page, nil
+}
+
+func stampHot(p *Page, at *time.Time, source string) {
+	if c, err := domfeed.DecodeCursor(p.NextCursor); err == nil && c != nil {
+		c.SnapshotAt = at
+		c.HotSource = source
+		p.NextCursor = domfeed.EncodeCursor(c)
+	}
 }
 
 // backfill 按 count 一批向后水合候选，直到凑满 count 条或触及 hotHydrateRounds 轮上限。
@@ -133,11 +166,19 @@ func (s *HotStrategy) loadFromDB(ctx context.Context, cursor *domfeed.Cursor, co
 	if reason != "" {
 		log.Printf("feed hot=fallback_db reason=%s", reason)
 	}
+	now := time.Now()
+	if cursor == nil {
+		cursor = &domfeed.Cursor{SnapshotAt: &now}
+	} else if cursor.SnapshotAt == nil {
+		cursor.SnapshotAt = &now
+	}
 	entries, err := s.repo.ListHotPage(ctx, cursor, count)
 	if err != nil {
 		return nil, err
 	}
-	return newHotPage(entries, count), nil
+	p := newHotPage(entries, count)
+	stampHot(p, cursor.SnapshotAt, "db")
+	return p, nil
 }
 
 // hotCandidates 按 (score, clip_id) 严格递减游标从已排序窗口取出游标之后的全部候选，

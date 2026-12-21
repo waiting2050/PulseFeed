@@ -4,18 +4,50 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	appembedding "pulsefeed/internal/application/embedding"
+	appaction "pulsefeed/internal/application/interaction"
 	appoutbox "pulsefeed/internal/application/outbox"
 	inframq "pulsefeed/internal/infra/mq"
 	infraclip "pulsefeed/internal/infra/persistence/clip"
 	infraembedding "pulsefeed/internal/infra/persistence/embedding"
 	infraoutbox "pulsefeed/internal/infra/persistence/outbox"
 )
+
+func TestPublisherRecoversAfterFailedStartup(t *testing.T) {
+	cfg, bindings := newDLQTestConfig(fmt.Sprintf("startup%x", time.Now().UnixNano()))
+	t.Cleanup(func() { cleanupDLQTopology(t, cfg, bindings) })
+	conn := dialAMQP(t, cfg.URL)
+	defer conn.close()
+	// 在本用例独占的交换机上制造类型冲突，模拟 API 启动时拓扑声明失败。
+	if err := conn.ch.ExchangeDeclare(cfg.ClipExchange, "direct", true, false, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	pub := inframq.NewActionPublisher(cfg)
+	defer pub.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	event := appaction.ActionChanged{UserID: 7, ClipID: 11, ActionType: "LIKE", Active: true, Version: 3}
+	if err := pub.PublishActionChanged(ctx, event); err == nil {
+		t.Fatal("unexpected success during topology conflict")
+	}
+	if err := conn.ch.ExchangeDelete(cfg.ClipExchange, true, false); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if err := pub.PublishActionChanged(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	var got appaction.ActionChanged
+	if err := json.Unmarshal(consumeOne(t, conn, cfg.ActionChangedQueue).Body, &got); err != nil || got != event {
+		t.Fatalf("received %+v, err=%v", got, err)
+	}
+}
 
 // 已存在的交换机也可能没有匹配的队列。仅等 confirm 会误判为已发送。
 func TestRelayUnroutableRecovery(t *testing.T) {
