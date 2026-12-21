@@ -33,8 +33,10 @@ func TestOldestDueDelay(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() { testDB.Delete(&infraoutbox.EventModel{}, "topic=?", key) })
+	seq := 0
 	insert := func(status string, delta time.Duration) {
-		row := infraoutbox.NewEventModel(uniqueKey("event"), key, []byte("{}"), time.Now().Add(delta))
+		seq++
+		row := infraoutbox.NewEventModel(fmt.Sprintf("%s-%d", key, seq), key, []byte("{}"), time.Now().Add(delta))
 		row.Status = status
 		if err := testDB.Create(row).Error; err != nil {
 			t.Fatal(err)

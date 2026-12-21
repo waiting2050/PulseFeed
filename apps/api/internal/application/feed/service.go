@@ -507,5 +507,13 @@ func (s *Service) assembleFeedEntries(ctx context.Context, scene domfeed.Scene, 
 		}
 		items[i] = &item
 	}
+	// 只修改本请求的副本，不能把个人状态写回共享页。
+	if recent, ok := s.cache.(interface {
+		OverlayRecentActions(context.Context, int64, []*domfeed.FeedEntry) error
+	}); ok && viewerID > 0 && s.cache.Enabled() {
+		if err := recent.OverlayRecentActions(ctx, viewerID, items); err != nil {
+			s.observeCache("error")
+		}
+	}
 	return items, nil
 }
