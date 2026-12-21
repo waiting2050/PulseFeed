@@ -1,8 +1,8 @@
 # PulseFeed 路由与端口快照
 
-> 生成时间：2026-11-02；2026-11-06 按 `router.go` 与 `docker-compose.yml` 复核字段、字符上限与可配置端口；2026-11-07 终检：按代码复核 QoS 字段与 SPA 深链回落，补充死信拓扑索引。
+> 2026-12-22 核对 API 与内部路由，补充会话、分片、关系和互动字段。
 > 依据 `apps/api/internal/interfaces/http/router/router.go` 实际注册路由与 `apps/docker-compose.yml`。
-> 所有接口统一返回 `{code, message, data}`，成功 `code=0`；请求体与响应体均为 JSON。
+> 常规 JSON 接口返回 `{code, message, data}`，成功 `code=0`；204 无响应体，上传请求格式见下表。
 
 ## 1. 鉴权约定
 
@@ -20,11 +20,15 @@
 | 方法 | 路径 | 鉴权 | 请求要点 | 响应 data 要点 |
 |---|---|---|---|---|
 | POST | `/api/users` | 公开 | `{account, password, nickname}` | `{user_id, account, nickname, avatar_url, bio}` |
-| POST | `/api/sessions` | 公开 | `{account, password}` | `{access_token, token_type, expires_in, user_id, account}` |
-| DELETE | `/api/sessions/current` | 登录 | 空 | `null` |
+| POST | `/api/sessions` | 公开 | `{account, password}` | `{access_token, refresh_token, token_type, expires_in, refresh_expires_in, user_id, account}` |
+| POST | `/api/sessions/refresh` | 公开 | `{refresh_token}` | 同登录，另含 `reused` 表示是否复用宽限期响应 |
+| DELETE | `/api/sessions/current` | 登录 | 空 | 204 空响应 |
 | GET | `/api/users/me` | 登录 | — | `{user_id, nickname, avatar_url, bio}` |
 | PATCH | `/api/users/me` | 登录 | `{nickname?, avatar_url?, bio?}` | 更新后的用户资料 |
 | GET | `/api/users/:userId` | 公开 | — | `{user_id, account?, nickname, avatar_url, bio}` |
+| GET | `/api/users/:userId/relation` | 可选 | — | `{user_id,following_count,follower_count,following,is_self}` |
+| GET | `/api/users/:userId/following` | 公开 | `?cursor=&limit=` | 关注列表，结构同当前用户关注列表 |
+| GET | `/api/users/:userId/followers` | 公开 | `?cursor=&limit=` | 粉丝列表，结构同当前用户粉丝列表 |
 | GET | `/api/users/:userId/clips` | 公开 | `?cursor=&limit=` | `{items:[{clip_id,creator_id,title,video_url,cover_url,duration_ms,published_at}], next_cursor, has_more}` |
 
 ### 2.2 Feed 与推荐读取
@@ -41,10 +45,15 @@
 | 方法 | 路径 | 鉴权 | 请求要点 | 响应 data 要点 |
 |---|---|---|---|---|
 | POST | `/api/clips` | 登录 | `{title, video_url, cover_url, duration_ms?}` | `{clip_id, creator_id, title, video_url, cover_url, duration_ms, published_at}` |
-| DELETE | `/api/clips/:clipId` | 登录 | `Idempotency-Key` | `null` |
+| DELETE | `/api/clips/:clipId` | 登录 | `Idempotency-Key` | 204 空响应 |
 | GET | `/api/clips/:clipId` | 公开 | — | `{clip_id, creator_id, title, video_url, cover_url, duration_ms, published_at}` |
 | GET | `/api/users/me/clips` | 登录 | `?cursor=&limit=` | `{items, next_cursor, has_more}` |
 | POST | `/api/uploads` | 登录 | `multipart/form-data: file, kind` | `{url, kind, cover_url?, duration_ms?}`（静态回读 `/uploads/<name>`） |
+| POST | `/api/uploads/multipart` | 登录 | `{filename,kind,size,sha256?}` | `{upload_id,chunk_size,total_parts,uploaded_parts,status}` |
+| PUT | `/api/uploads/multipart/:uploadId/parts/:partNumber` | 登录 | 二进制分片，编号从 1 开始 | `{part_number,size,received_parts}` |
+| GET | `/api/uploads/multipart/:uploadId` | 登录 | — | 会话状态、已上传分片和完成后的资源地址 |
+| POST | `/api/uploads/multipart/:uploadId/complete` | 登录 | 可选 `{sha256}` | 同单文件上传 |
+| DELETE | `/api/uploads/multipart/:uploadId` | 登录 | — | `{upload_id,status}` |
 
 > `duration_ms` 为 0 或缺省表示未探测到时长；`cover_url` 缺省表示未生成首帧，前端使用占位封面。
 > 上传媒体文件时会调用 ffprobe/ffmpeg：工具缺失只记录 warning，接口仍返回 201，不影响发布。
@@ -58,9 +67,9 @@
 | DELETE | `/api/clips/:clipId/like` | 登录 | 空 | 同上 |
 | PUT | `/api/clips/:clipId/save` | 登录 | 空 | `{clip_id, action_type, active, save_count}` |
 | DELETE | `/api/clips/:clipId/save` | 登录 | 空 | 同上 |
-| POST | `/api/clips/:clipId/comments` | 登录 | `{content}` | `{comment_count, comment:{id,clip_id,user_id,user_nickname,user_avatar_url,content,created_at}}` |
+| POST | `/api/clips/:clipId/comments` | 登录 | `{content,reply_to_comment_id?}` | `{comment_count,id,clip_id,user_id,user_nickname,user_avatar_url,content,created_at,root_comment_id?,reply_to_comment_id?}` |
 | DELETE | `/api/comments/:commentId` | 登录 | — | `{comment_id, status, comment_count}` |
-| GET | `/api/clips/:clipId/comments` | 公开 | `?cursor=&limit=` | `{items:[{id,clip_id,user_id,user_nickname,user_avatar_url,content,created_at}], next_cursor, has_more}` |
+| GET | `/api/clips/:clipId/comments` | 公开 | `?cursor=&limit=&root_comment_id=`（省略根 ID 查主评论） | `{items:[{id,clip_id,user_id,user_nickname,user_avatar_url,content,created_at,reply_count?,root_comment_id?,reply_to_comment_id?}], next_cursor, has_more}` |
 
 ### 2.5 播放上报、关注、消息、播放配置
 
@@ -73,7 +82,7 @@
 | GET | `/api/users/me/followers` | 登录 | `?cursor=&limit=` | 同上 |
 | GET | `/api/messages` | 登录 | `?cursor=&limit=` | `{items:[{id,actor_id,kind,target_id,event_id,read,read_at,created_at}], next_cursor, has_more}` |
 | GET | `/api/message-stats/unread` | 登录 | — | `{unread}` |
-| PATCH | `/api/messages` | 登录 | 空 | 全部标记已读后的未读数 |
+| PATCH | `/api/messages` | 登录 | `{ids:[...]}`，空数组或不传表示全部已读 | 按条返回 `{marked}`，全部返回 `{all:true}` |
 | GET | `/api/playback-config` | 登录 | — | `{preload_count, qos_sample_rate}` |
 | PUT | `/api/playback-config` | 登录 | `{preload_count?, qos_sample_rate?}` | 更新后的配置 |
 | GET | `/api/preload-clips` | 登录 | — | `{clip_ids:[int64]}` |
@@ -109,4 +118,4 @@
 
 前端开发态（`npm run dev`）与容器态路径一致：均以 `/api`、`/uploads` 为前缀，无需区分环境改 baseURL。
 
-前端页面路由（`/login`、`/feed`、`/publish`、`/messages`、`/playback`、`/clip/:clipId`）由 React Router 在浏览器内处理；容器内 nginx 以 `try_files $uri $uri/ /index.html` 回落到 `index.html`，刷新与直接粘贴深链不会 404。
+前端页面路由（`/login`、`/feed`、`/publish`、`/messages`、`/playback`、`/clip/:clipId`、`/me`、`/users/:userId`）由 React Router 在浏览器内处理；容器内 nginx 以 `try_files $uri $uri/ /index.html` 回落到 `index.html`，刷新与直接粘贴深链不会 404。

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import {
-  loadFeedOffset, saveFeedOffset,
+  syncFollowProgress, loadFeedOffset, saveFeedOffset,
   clearAllFeedProgress,
   clearFeedProgress,
   feedCacheOwner,
@@ -88,4 +88,17 @@ test('scroll offsets are scoped, validated and cleared with the timeline', () =>
   saveFeedOffset('42', 'latest', 400)
   clearAllFeedProgress()
   assert.equal(loadFeedOffset('42', 'latest'), 0)
+})
+
+test('follow changes refresh membership but preserve unrelated accounts and cursors', () => {
+  const page = { ...progress, items: [{ clip_id: 9, creator: { user_id: 4, following: true } }] }
+  for (const owner of ['42', '43']) {
+    for (const scene of ['latest', 'following']) saveFeedProgress(owner, scene, page)
+  }
+  syncFollowProgress('42', 4, false)
+  assert.equal(loadFeedProgress('42', 'following'), null)
+  assert.equal(loadFeedProgress('42', 'latest').items[0].creator.following, false)
+  assert.equal(loadFeedProgress('42', 'latest').cursor, 'next')
+  assert.deepEqual(loadFeedProgress('43', 'following'), page)
+  assert.deepEqual(loadFeedProgress('43', 'latest'), page)
 })

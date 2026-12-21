@@ -58,13 +58,6 @@ export default function App() {
   const [me, setMe] = useState(null)
   const [unread, setUnread] = useState(0)
 
-  const [mode, setMode] = useState('login')
-  const [account, setAccount] = useState('')
-  const [password, setPassword] = useState('')
-  const [nickname, setNickname] = useState('')
-  const [authError, setAuthError] = useState('')
-  const [busy, setBusy] = useState(false)
-
   // 登录态唯一的写入方是 api.js：登录、刷新、登出、跨标签页同步都经订阅回传。
   useEffect(
     () =>
@@ -104,26 +97,6 @@ export default function App() {
     }
   }, [token])
 
-  async function handleAuth(event) {
-    event.preventDefault()
-    setAuthError('')
-    setBusy(true)
-    try {
-      if (mode === 'register') {
-        await api.register({ account, password, nickname })
-      }
-      const data = await api.login({ account, password })
-      const nextToken = (data && data.access_token) || ''
-      if (!nextToken) throw new Error('登录响应缺少 access_token')
-      setTokenState(getToken())
-      navigate(readNext(location.search) || '/feed', { replace: true })
-    } catch (err) {
-      setAuthError(err.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function handleLogout() {
     try {
       await api.logout()
@@ -152,19 +125,10 @@ export default function App() {
         <Route
           path="/login"
           element={
-            <LoginPage
-              mode={mode}
-              onMode={setMode}
-              account={account}
-              onAccount={setAccount}
-              password={password}
-              onPassword={setPassword}
-              nickname={nickname}
-              onNickname={setNickname}
-              authError={authError}
-              busy={busy}
-              onSubmit={handleAuth}
-            />
+            <LoginPage onSuccess={() => {
+              setTokenState(getToken())
+              navigate(readNext(location.search) || '/feed', { replace: true })
+            }} />
           }
         />
         {/* 未登录访问任意深链都先去登录，登录成功后回到原地址。 */}
@@ -214,8 +178,8 @@ export default function App() {
           />} />
           <Route path="/messages" element={<MessagesPage unread={unread} onUnreadChange={handleUnreadChange} />} />
           <Route path="/playback" element={<PlaybackPage />} />
-          <Route path="/me" element={<ProfilePage me={me} onMeChange={setMe} />} />
-          <Route path="/users/:userId" element={<ProfilePage me={me} onMeChange={setMe} />} />
+          <Route path="/me" element={<ProfilePage feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
+          <Route path="/users/:userId" element={<ProfilePage feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
           {/* 单条内容深链：详情弹层由 FeedPage 按 URL 渲染，列表仍留在背后作为关闭后的落点。 */}
           <Route
             path="/clip/:clipId"

@@ -13,7 +13,67 @@
 
 ¹ 本地 Latest 首页冷缓存实验，10 批 × 64 并发，每批使用独立缓存键。统计范围为列表查询，详见[测试条件](#verify)。
 
-**试跑**　[启动服务](#quickstart) → [导入三条原创短片](#demo) → [打开 Web](http://localhost:8088)　　**预览**　[桌面](docs/screenshots/feed-1440.jpg) · [手机](docs/screenshots/feed-390.jpg) · [10 秒操作演示](docs/screenshots/tour.gif)
+<a id="quickstart"></a>
+
+## 本地启动
+
+安装 Docker Compose 和 Node.js 20+，在**仓库根目录**依次运行。以下命令适用于 PowerShell 和 Bash，使用默认端口。导入会在本地创建演示账号和作品。
+
+```sh
+docker compose -f apps/docker-compose.yml up -d --build --wait
+node scripts/seed-demo.mjs
+node scripts/seed-demo.mjs --check
+```
+
+打开 [Web](http://localhost:8088)，使用终端输出的观众账号和本地 `.pulsefeed-demo-8090.json` 中的 `password` 登录。请勿分享这个文件。进入「关注」，稍等几秒后应能看到两位作者的三条短片。
+
+[更换端口与独立演示环境](#setup) · [导入与核对说明](#demo) · [10 秒操作演示](docs/screenshots/tour.gif)
+
+<a id="tour"></a>
+
+## 产品演示
+
+<p align="center">
+  <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="桌面端大图与网格"></a>
+  <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
+</p>
+
+点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。返回同一频道时，在当前标签页恢复上次的浏览位置。
+
+<sub>以上为 [Chrome 自动验收](apps/web/e2e/discover.cjs) 对生产构建的截图。视频来自仓库原创素材，用户、互动计数和时间为演示数据。</sub>
+
+<details>
+<summary><strong>看 10 秒操作演示 · 播放、切换、收藏</strong></summary>
+
+![在 Chrome 中播放星湖短片，打开详情切换作品，收藏晨光，再回到网格](docs/screenshots/tour.gif)
+
+[查看取关后的手机空状态](docs/screenshots/empty-390.jpg)
+
+手机上在视频上半区快速上滑看下一条、下滑返回上一条。桌面端按 ↑ / ↓ 或在视频区域滚动。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。主评论和回复均可继续加载。评论未发出时，关闭详情会先请求确认。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+
+![作品详情与评论](docs/screenshots/viewer.png)
+
+![桌面端登录页](docs/screenshots/access.png)
+
+</details>
+
+<details>
+<summary><strong>查看发布工作台、个人主页和消息中心</strong></summary>
+
+在发布页拖入视频即可本地预览，确认标题、简介与封面后再上传。上传中可以取消。视频上传成功后，如果封面上传或创建作品失败，留在本页即可复用视频继续发布。发布成功后可直接进入“我的作品”，无需等待首页缓存刷新。
+
+![发布工作台与本地视频预览](docs/screenshots/studio.png)
+
+<p align="center">
+  <img src="docs/screenshots/mine-sm.png" width="34%" alt="手机端个人主页和新发布的作品">
+  <img src="docs/screenshots/activity-sm.png" width="34%" alt="手机端点赞与关注通知">
+</p>
+
+消息支持按未读状态和类型筛选已加载的记录，也可继续加载更早的消息。
+
+</details>
+
+<sub>发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
 
 <details>
 <summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
@@ -73,6 +133,19 @@ flowchart TD
 
 ## 性能实测
 
+### 1000 并发下的最新流首页
+
+在 Windows 本机 Docker 中，经 Nginx 匿名请求同一页 20 条作品，每轮发压 10 秒。两轮均无失败。只请求列表，不传输视频。
+
+| Nginx 入口 | QPS | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| 基线 82e45b9 | 2,001.75 | 586.58 ms | 897.14 ms |
+| 复用上游连接、合并同页读取 | 2,956.58 | 349.90 ms | 732.05 ms |
+
+本轮吞吐提高约 48%，P99 降低约 18%，仍超过 700 ms。单机短测受预热和本机负载影响，不能据此估算线上容量。[查看分步对照、复测命令和稳定性测试方法](docs/feed-performance.md)
+
+### 固定速率与缓存实验
+
 [为什么 593 次缓存未命中只查了 10 次列表？查看冷热对照、SQL 执行计划和监控自检](docs/latest-evidence.md)
 
 **最新流固定首页** · Windows 本机 Docker · 预热后重复请求 `GET /api/feed?scene=latest&limit=20`
@@ -127,60 +200,16 @@ node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
 
 </details>
 
-<a id="tour"></a>
+<a id="setup"></a>
 
-## 产品演示
+## 开发配置与独立演示
 
-<p align="center">
-  <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="桌面端大图与网格"></a>
-  <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
-</p>
-
-点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。返回同一频道时，在当前标签页恢复上次的浏览位置。
-
-<sub>以上为 [Chrome 自动验收](apps/web/e2e/discover.cjs) 对生产构建的截图。视频来自仓库原创素材，用户、互动计数和时间为演示数据。</sub>
-
-<details>
-<summary><strong>看 10 秒操作演示 · 播放、切换、收藏</strong></summary>
-
-![在 Chrome 中播放星湖短片，打开详情切换作品，收藏晨光，再回到网格](docs/screenshots/tour.gif)
-
-手机上在视频上半区快速上滑看下一条、下滑返回上一条。桌面端按 ↑ / ↓ 或在视频区域滚动。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
-
-![作品详情与评论](docs/screenshots/viewer.png)
-
-![桌面端登录页](docs/screenshots/access.png)
-
-</details>
-
-<details>
-<summary><strong>查看发布工作台、个人主页和消息中心</strong></summary>
-
-在发布页拖入视频即可本地预览，确认标题、简介与封面后再上传。上传中可以取消。视频上传成功后，如果封面上传或创建作品失败，留在本页即可复用视频继续发布。发布成功后可直接进入“我的作品”，无需等待首页缓存刷新。
-
-![发布工作台与本地视频预览](docs/screenshots/studio.png)
-
-<p align="center">
-  <img src="docs/screenshots/mine-sm.png" width="34%" alt="手机端个人主页和新发布的作品">
-  <img src="docs/screenshots/activity-sm.png" width="34%" alt="手机端点赞与关注通知">
-</p>
-
-消息支持按未读状态和类型筛选已加载的记录，也可继续加载更早的消息。
-
-</details>
-
-<sub>发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
-
-<a id="quickstart"></a>
-
-## 本地启动
-
-安装 Docker 和 Docker Compose，在仓库根目录运行。若已有 `.env`，请保留现有配置。
+如需自定义配置，可从仓库根目录进入 `apps` 创建环境文件。已按默认配置启动的读者可跳过本节。
 
 ```bash
 cd apps
 test -f .env || cp .env.example .env
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 <details>
@@ -189,7 +218,7 @@ docker compose up -d --build
 ```powershell
 cd apps
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
 如果 Windows 拒绝绑定 8090，确认 18090 空闲后，可在同一个 PowerShell 窗口执行以下命令。容器间通信仍使用 8090。
@@ -212,7 +241,7 @@ Invoke-RestMethod http://localhost:18090/health
 
 <a id="demo"></a>
 
-### 一键导入演示内容
+### 导入与核对演示内容
 
 <details>
 <summary>想在演示后只清掉示例数据？先用独立 Compose 项目启动</summary>
@@ -259,6 +288,8 @@ node scripts/seed-demo.mjs
 - 随机密码和执行进度保存在仓库根目录的 `.pulsefeed-demo-<端口>.json`，已被 Git 忽略。请保密。保留文件并串行重跑可跳过已完成步骤。运行 `node scripts/seed-demo.mjs 18090 --check` 可只读核对三条作品、封面和视频（默认端口可省略）。检查使用 GET 请求，不校验关注关系或完整播放。若重建了数据库，请先移走对应的进度文件。
 - 想逐个请求查看响应，可在 VS Code REST Client 打开 [feed.http](docs/feed.http)，修改端口后按顺序运行。只读示例覆盖最新流、游标翻页、详情、评论和热榜。
 
+## 运维与自动化验证
+
 <details>
 <summary>只读盘点本地上传素材</summary>
 
@@ -271,7 +302,7 @@ node scripts/seed-demo.mjs
 <details>
 <summary>启动可选监控</summary>
 
-在 `apps` 目录运行 `docker compose --profile monitoring up -d prometheus grafana`。Grafana 默认端口为 3000，Prometheus 为 19090。默认凭据仅供本地开发使用。
+在 `apps` 目录运行 `docker compose --profile monitoring up -d prometheus grafana`。Grafana 默认端口为 3000，Prometheus 为 19090。默认凭据仅供本地开发使用。通过 [抓取目标](http://localhost:19090/targets) 核对 API 和 Worker，在 [告警页](http://localhost:19090/alerts) 查看 [8 条告警规则](docs/feed-performance.md#告警排查)。外部通知需另配 Alertmanager 和接收渠道。
 
 </details>
 
@@ -307,10 +338,14 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 - 互动异步写入存在一致性窗口。[对账回归](docs/delivery-rehearsal.md#repair) 覆盖并发写入和读取失败，仍需验证长时间积压的恢复表现。
 - 推荐是轻量文本向量基线，不是训练过的深度推荐模型。
 - 媒体本地存储与多实例部署需要共享存储方案；K8s 清单未经集群级验证。
-- 浏览器演练包含登录、播放、收藏和移动端发布。评论交互仍需补充端到端测试。
+- 浏览器演练包含登录、播放、收藏和移动端发布。模拟接口测试覆盖评论分页、失败重试与草稿保护。真实服务下的发评与回复仍需端到端验证。
 
 ## 详细文档
 
+- [性能对照、长测与监控告警](docs/feed-performance.md)
+- [部署验证与故障恢复](docs/deployment-validation.md)
+- [优化优先级和验收记录](docs/optimization-plan.md)
+- [前端体验与文档验收](docs/web-validation.md)
 - [连点回退、断点续传与镜像回滚实录](docs/delivery-rehearsal.md)
 - [架构与数据流](docs/architecture.md)
 - [接口与端口](docs/routes-snapshot.md)

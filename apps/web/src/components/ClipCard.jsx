@@ -20,6 +20,7 @@ function rememberEvent(key) {
 export default function ClipCard({
   item,
   featured = false,
+  priority = false,
   rank,
   scene,
   busy,
@@ -121,7 +122,7 @@ export default function ClipCard({
   return (
     <article ref={cardRef} className="pf-card" data-wide={featured || undefined} data-spotlight={spotlight || undefined}>
       <div className="pf-card-media">
-        <ClipCover clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
+        <ClipCover priority={priority} clipId={item.clip_id} title={title} coverUrl={item.cover_url}>
           {hasVideo && nearby ? (
             <VideoPlayer
               clipId={item.clip_id}

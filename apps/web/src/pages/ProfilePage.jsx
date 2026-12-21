@@ -1,3 +1,4 @@
+import { updateFollow } from '../lib/follow.js'
 // ProfilePage.jsx 同时承载「我的主页」/me 与公开主页 /users/:userId：
 // 资料展示与编辑、关注/取关、关注/粉丝数弹窗列表、作品栅格游标分页。
 import React, { useEffect, useRef, useState } from 'react'
@@ -305,7 +306,7 @@ function RelationListModal({ userId, kind, onOpenUser, onClose }) {
   )
 }
 
-export default function ProfilePage({ me, onMeChange }) {
+export default function ProfilePage({ feedOwner, me, onMeChange }) {
   const navigate = useNavigate()
   const params = useParams()
   const routeRaw = params.userId
@@ -402,7 +403,7 @@ export default function ProfilePage({ me, onMeChange }) {
       follower_count: Math.max(0, previous.follower_count + (next ? 1 : -1)),
     })
     try {
-      const data = await api.follow(targetId, next)
+      const data = await updateFollow(feedOwner, targetId, next)
       stats.setData((prev) => ({
         ...prev,
         following: data.following,

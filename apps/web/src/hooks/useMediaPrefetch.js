@@ -51,7 +51,8 @@ function prefetchVideo(url, signal) {
 // deps 用于控制取消时机（例如场景或首屏数据变化），hook 内部不读取 deps。
 export default function useMediaPrefetch(enabled, deps = []) {
   useEffect(() => {
-    if (!enabled) return undefined
+    const connection = navigator.connection
+    if (!enabled || connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType)) return undefined
 
     const controller = new AbortController()
     const { signal } = controller
@@ -83,8 +84,11 @@ export default function useMediaPrefetch(enabled, deps = []) {
       await Promise.all(workers)
     }
 
-    run()
-    return () => controller.abort()
+    const timer = window.setTimeout(run, 500)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, enabled])
 }
