@@ -3,7 +3,8 @@ import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const usage = `Usage: node scripts/bench-feed.mjs [--port=18090] [--stages=30:5,60:10]
-Read-only Latest Feed load test on 127.0.0.1. Each stage is QPS:seconds.`
+Read-only Latest Feed load test on 127.0.0.1. Each stage is QPS:seconds.
+Use --concurrency=100:10,500:10,1000:10 instead of --stages for clients:seconds.`
 if (process.argv.length === 3 && process.argv[2] === '--help') {
   console.log(usage)
   process.exit(0)
@@ -12,7 +13,7 @@ if (process.argv.length === 3 && process.argv[2] === '--help') {
 const options = { port: process.env.API_PORT ?? '8090', stages: '30:5,60:10' }
 const seen = new Set()
 for (const arg of process.argv.slice(2)) {
-  const match = /^--(port|stages)=(.+)$/.exec(arg)
+  const match = /^--(port|stages|concurrency)=(.+)$/.exec(arg)
   if (!match || seen.has(match[1])) {
     console.error(usage)
     process.exit(2)
@@ -22,21 +23,25 @@ for (const arg of process.argv.slice(2)) {
 }
 
 const port = Number(options.port)
-const stages = options.stages.split(',').map(stage => {
+const closed = seen.has('concurrency')
+const stages = (options.concurrency ?? options.stages).split(',').map(stage => {
   const m = /^(\d+):(\d+)$/.exec(stage)
-  return { qps: Number(m?.[1]), seconds: Number(m?.[2]) }
+  return { [closed ? 'clients' : 'qps']: Number(m?.[1]), seconds: Number(m?.[2]) }
 })
+function validStage({ clients, qps, seconds }) {
+  const load = closed ? clients : qps
+  return load >= 1 && load <= (closed ? 1000 : 250) && seconds >= 1 && seconds <= 60
+}
 if (!/^\d+$/.test(options.port) || port < 1 || port > 65535 ||
-    stages.length > 6 || stages.some(s => !(s.qps >= 1 && s.qps <= 250 &&
-                                          s.seconds >= 1 && s.seconds <= 60))) {
-  console.error('Invalid options. Use port 1–65535 and at most six stages, each 1–250 QPS for 1–60 seconds.')
+    (closed && seen.has('stages')) || stages.length > 6 || !stages.every(validStage)) {
+  console.error('Use port 1–65535 and at most six stages of 1–250 QPS or 1–1000 clients for 1–60 seconds.')
   process.exit(2)
 }
 
 const path = '/api/feed?scene=latest&limit=20'
 const hostname = '127.0.0.1'
 const origin = `http://${hostname}:${port}`
-const maxInflight = 16
+const maxInflight = closed ? Math.max(...stages.map(s => s.clients)) : 16
 const agent = new http.Agent({ keepAlive: true, maxSockets: maxInflight })
 const round = n => Math.round(n * 100) / 100
 
@@ -95,24 +100,17 @@ async function metrics() {
   return Object.keys(values).length ? values : null
 }
 
-async function stage({ qps, seconds }) {
+async function stage({ qps, clients, seconds }) {
   const before = await metrics()
   const startedAt = new Date().toISOString()
   const start = performance.now()
   const pending = new Set()
   const outcomes = Object.create(null)
   const samples = []
-  const planned = qps * seconds
+  const planned = closed ? null : qps * seconds
   const failuresLimit = 10
   let sent = 0, failed = 0, skipped = 0, peakInflight = 0
-  for (let i = 0; i < planned && failed < failuresLimit; i++) {
-    const due = start + i * 1000 / qps
-    const wait = due - performance.now()
-    if (wait > 1) await sleep(wait)
-    if (pending.size >= maxInflight || performance.now() - due > 100) {
-      skipped++
-      continue
-    }
+  function issue() {
     sent++
     const task = latest().then(result => {
       outcomes[result.status] = (outcomes[result.status] ?? 0) + 1
@@ -121,6 +119,24 @@ async function stage({ qps, seconds }) {
     }).finally(() => pending.delete(task))
     pending.add(task)
     peakInflight = Math.max(peakInflight, pending.size)
+    return task
+  }
+  if (closed) {
+    const end = start + seconds * 1000
+    await Promise.all(Array.from({ length: clients }, async () => {
+      while (performance.now() < end && failed < failuresLimit) await issue()
+    }))
+  } else {
+    for (let i = 0; i < planned && failed < failuresLimit; i++) {
+      const due = start + i * 1000 / qps
+      const wait = due - performance.now()
+      if (wait > 1) await sleep(wait)
+      if (pending.size >= maxInflight || performance.now() - due > 100) {
+        skipped++
+        continue
+      }
+      issue()
+    }
   }
   await Promise.all(pending)
   const elapsed = (performance.now() - start) / 1000
@@ -138,8 +154,8 @@ async function stage({ qps, seconds }) {
   const percentile = p => samples.length ? round(samples[Math.ceil(samples.length * p) - 1]) : null
   const actualSeconds = failed >= failuresLimit ? elapsed : Math.max(elapsed, seconds)
   return {
-    startedAt, endedAt, targetQps: qps, requestedSeconds: seconds, elapsedSeconds: round(actualSeconds),
-    sent, successful: samples.length, failed, skipped, stoppedEarly: planned - sent - skipped,
+    startedAt, endedAt, targetQps: qps, clients, requestedSeconds: seconds, elapsedSeconds: round(actualSeconds),
+    sent, successful: samples.length, failed, skipped, stoppedEarly: closed ? failed >= failuresLimit : planned - sent - skipped,
     peakInflight, actualQps: round(sent / actualSeconds),
     errorRatePercent: sent ? round(100 * failed / sent) : null, outcomes,
     p50ms: percentile(0.50), p95ms: percentile(0.95), p99ms: percentile(0.99),

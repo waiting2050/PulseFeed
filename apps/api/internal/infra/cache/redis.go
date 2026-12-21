@@ -2,6 +2,8 @@
 package cache
 
 import (
+	"time"
+
 	"pulsefeed/internal/infra/config"
 
 	"github.com/redis/go-redis/v9"
@@ -17,5 +19,9 @@ func New(cfg config.RedisConfig) *redis.Client {
 		Addr:     cfg.Addr,
 		Password: cfg.Password,
 		DB:       cfg.DB,
+		// 一次互动可能依次访问拒绝名单、限流、状态和热度。限制单次建连等待，
+		// 避免故障时每一步都重复拨号，或自动重放执行结果未知的写命令。
+		DialTimeout: 300 * time.Millisecond,
+		MaxRetries:  -1,
 	})
 }

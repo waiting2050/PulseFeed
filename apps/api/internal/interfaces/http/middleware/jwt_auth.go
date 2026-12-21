@@ -77,7 +77,6 @@ func NewOptionalJWTAuth(issuer *infrajwt.Issuer, denylist Denylist, metrics Auth
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		if header == "" {
-			log.Printf("optional auth: 未携带 Authorization，按匿名访问继续 (path=%s)", c.Request.URL.Path)
 			c.Next()
 			return
 		}
