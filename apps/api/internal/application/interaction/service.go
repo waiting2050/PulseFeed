@@ -236,6 +236,7 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 	}
 	if !async {
 		receipt := result
+		change.RepairCache = s.stateCache != nil && (receipt == nil || receipt.Version == 0)
 		result, err = s.repo.SetAction(ctx, clipID, change)
 		if receipt != nil && receipt.Version > 0 {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)

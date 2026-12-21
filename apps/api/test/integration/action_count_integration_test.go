@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	appaction "pulsefeed/internal/application/interaction"
 	infracache "pulsefeed/internal/infra/cache"
 	infraclip "pulsefeed/internal/infra/persistence/clip"
@@ -156,4 +158,38 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 		expire()
 	}
 	t.Logf("计数单一真相验收通过：DB 基线 100 → 点赞 101 → 清空本用例缓存 → 点赞 102，接口与 DB 始终一致")
+}
+
+func TestFallbackRepairAfterRedisClientFailure(t *testing.T) {
+	ctx := context.Background()
+	up, _ := scopedRedis(t)
+	down := redis.NewClient(up.Options())
+	_ = down.Close()
+	id := seedClip(t, 9271, "fallback-repair", time.Now(), 1)
+	t.Cleanup(func() {
+		testDB.Delete(&infraaction.ActionModel{}, "clip_id=?", id)
+		testDB.Delete(&infraclip.ClipStatsModel{}, "clip_id=?", id)
+		testDB.Delete(&infraclip.ClipModel{}, "id=?", id)
+	})
+	repo := infraaction.New(testDB)
+	makeCache := func(client *redis.Client) *infracache.FeedCache {
+		return infracache.NewFeedCache(client, infracache.WithActionStatsReader(infrafeed.New(testDB)), infracache.WithActionReader(repo))
+	}
+	cache := makeCache(up)
+	pub := syncActionPublisher{worker: appaction.NewActionWorker(repo, appaction.WithActionCommitTracker(cache))}
+	normal := appaction.New(repo, appaction.WithAsyncActionPipeline(cache, pub))
+	outage := appaction.New(repo, appaction.WithAsyncActionPipeline(makeCache(down), pub))
+	if _, err := normal.Like(ctx, 1, id, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := outage.Unlike(ctx, 1, id, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.DrainRepairs(ctx, cache.RepairFallback); err != nil {
+		t.Fatal(err)
+	}
+	result, err := normal.Like(ctx, 2, id, "third")
+	if err != nil || result.LikeCount != 1 {
+		t.Fatalf("after recovery %+v err=%v", result, err)
+	}
 }

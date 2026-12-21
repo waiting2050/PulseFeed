@@ -144,3 +144,27 @@ func (c *FeedCache) repairClip(ctx context.Context, id int64) error {
 		return err
 	}, keys...)
 }
+
+// RepairFallback 按十进制版本比较，保留尚未落库的更新操作。
+// 即使已有更新版本，也需要重新核对整个作品的计数。
+func (c *FeedCache) RepairFallback(ctx context.Context, id int64, ch dom.ActionChange) error {
+	state := actionStateKey(id, ch.UserID, ch.ActionType)
+	target := "0"
+	if ch.Active {
+		target = "1"
+	}
+	err := c.client.Eval(ctx, `
+ local old=redis.call("GET",KEYS[1])
+ local v=ARGV[1]
+ if not old or #old<#v or (#old==#v and old<=v) then
+ redis.call("SET",KEYS[1],v,"EX",ARGV[3])
+ redis.call("SET",KEYS[2],ARGV[2],"EX",ARGV[3])
+ end
+ redis.call("ZADD",KEYS[3],0,ARGV[4])
+ return 1
+ `, []string{state + ":version", state, dirtyActions}, ch.Version, target, int(actionStateTTL/time.Second), id).Err()
+	if err != nil {
+		return err
+	}
+	return c.repairClip(ctx, id)
+}

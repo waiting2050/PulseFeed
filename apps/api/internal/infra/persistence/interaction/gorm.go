@@ -78,6 +78,11 @@ func (r *Repository) SetAction(ctx context.Context, clipID int64, change dominte
 		if err != nil {
 			return err
 		}
+		if change.RepairCache {
+			if err := tx.Model(&ActionModel{}).Where("user_id=? AND clip_id=? AND action_type=?", change.UserID, clipID, change.ActionType).UpdateColumn("repair_cache", true).Error; err != nil {
+				return err
+			}
+		}
 		switch rows {
 		case 1:
 			// 首次行为：仅“启用”递增计数，首次取消保持计数稳定。

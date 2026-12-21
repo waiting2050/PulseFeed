@@ -88,13 +88,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// 认证链路在 Redis 就绪后装配：签发器 → 仓储/缓存/限流/拒绝名单 → 应用服务 → 处理器。
 
 	// MQ 基座：url 为空或连接失败时不阻塞启动，异步链路自动降级为同步落库。
-	mqClient, mqErr := inframq.New(cfg.RabbitMQ)
-	if mqErr != nil {
-		log.Printf("warning: RabbitMQ 初始化失败，异步互动链路降级为同步落库: %v", mqErr)
-		mqClient = nil
-	} else if mqClient == nil {
-		log.Printf("rabbitmq.url 为空，MQ 链路已禁用，互动走同步落库")
-	}
+	mqClient := inframq.NewActionPublisher(cfg.RabbitMQ)
 
 	// clip 仓储；应用服务在 Feed 缓存装配后创建，以便删除时失效卡片/页缓存。
 	clipRepo := infraclip.New(gormDB)
@@ -139,10 +133,10 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 		appaccount.WithAccessPolicy(cfg.JWT.Leeway),
 	)
 	accountHandler := httpaccount.New(accountService)
-	// clip 链路：仓储 → 应用服务 → 处理器；MQ 可用时启用事务性 outbox，
+	// clip 链路：仓储 → 应用服务 → 处理器；配置 MQ 即启用事务性 outbox，
 	// 事件与 clip 同事务落库后由 Worker 的 relay 投递；删除成功后经 FeedCache 失效缓存。
 	clipOpts := make([]appclip.Option, 0, 2)
-	if mqClient != nil {
+	if cfg.RabbitMQ.URL != "" {
 		clipOpts = append(clipOpts, appclip.WithOutbox())
 	}
 	if feedCache.Enabled() {
@@ -241,11 +235,11 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	actionService := appaction.New(actionRepo, actionOpts...)
 	actionHandler := httpaction.New(actionService)
 
-	// 曝光链路：播放事件幂等落库 + 当日曝光聚合；MQ 可用时启用事务性 outbox，
+	// 曝光链路：播放事件幂等落库 + 当日曝光聚合；配置 MQ 即启用事务性 outbox，
 	// play.recorded 与播放事件同事务落库后由 Worker 的 relay 投递。
 	impressionRepo := infraimpression.New(gormDB)
 	impressionOpts := make([]appimpression.Option, 0, 1)
-	if mqClient != nil {
+	if cfg.RabbitMQ.URL != "" {
 		impressionOpts = append(impressionOpts, appimpression.WithOutbox())
 		log.Printf("播放事件异步链路已启用 outbox (queue=%s)", cfg.RabbitMQ.PlayEventRecordedQueue)
 	}
