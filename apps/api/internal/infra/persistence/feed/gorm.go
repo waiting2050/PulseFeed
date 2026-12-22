@@ -494,24 +494,54 @@ func (r *Repository) FollowingPageMatches(ctx context.Context, viewer int64, c *
 	return true, nil
 }
 
-// CollectionIDs 返回最近 50 条可见作品，搜索按标题字面匹配。
-func (r *Repository) CollectionIDs(ctx context.Context, viewer int64, kind, q string) ([]int64, error) {
-	var ids []int64
+// Use the last visible timestamp and clip ID as a strict boundary, even
+// when several actions fall into the same millisecond.
+func (r *Repository) CollectionIDs(ctx context.Context, viewer int64, kind, q string, cursor *domfeed.Cursor) ([]int64, *domfeed.Cursor, error) {
+	const size = 50
 	query := r.db.WithContext(ctx).Table("pf_clips AS c").Where("c.status = ?", domclip.StatusPublished)
+	var stamp string
 	switch kind {
 	case "likes", "saves":
 		action := dominteraction.ActionLike
 		if kind == "saves" {
 			action = dominteraction.ActionSave
 		}
-		query = query.Joins("JOIN pf_actions a ON a.clip_id=c.id").Where("a.user_id=? AND a.action_type=? AND a.status=?", viewer, action, dominteraction.StatusActive).Order("a.updated_at DESC, a.id DESC")
+		query = query.Joins("JOIN pf_actions a ON a.clip_id=c.id").Where("a.user_id=? AND a.action_type=? AND a.status=?", viewer, action, dominteraction.StatusActive)
+		stamp = "a.updated_at"
 	case "history":
-		query = query.Joins("JOIN pf_play_events e ON e.clip_id=c.id").Where("e.viewer_id=? AND e.event_type=?", viewer, "play").Group("c.id").Order("MAX(e.created_at) DESC, c.id DESC")
+		query = query.Joins("JOIN pf_play_events e ON e.clip_id=c.id").Where("e.viewer_id=? AND e.event_type=?", viewer, "play").Group("c.id")
+		stamp = "MAX(e.created_at)"
 	case "search":
-		query = query.Where("LOCATE(?, c.title)>0", q).Order("c.published_at DESC, c.id DESC")
+		query = query.Where("LOCATE(?, c.title)>0", q)
+		stamp = "c.published_at"
 	default:
-		return nil, fmt.Errorf("unknown collection")
+		return nil, nil, fmt.Errorf("unknown collection")
 	}
-	err := query.Limit(50).Pluck("c.id", &ids).Error
-	return ids, err
+	if cursor != nil {
+		boundary := "(" + stamp + ", c.id) < (?, ?)"
+		if kind == "history" {
+			query = query.Having(boundary, cursor.PublishedAt, cursor.ClipID)
+		} else {
+			query = query.Where(boundary, cursor.PublishedAt, cursor.ClipID)
+		}
+	}
+	var rows []struct {
+		ID    int64
+		Stamp time.Time
+	}
+	err := query.Select("c.id AS id, " + stamp + " AS stamp").Order("stamp DESC, c.id DESC").Limit(size + 1).Scan(&rows).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	var next *domfeed.Cursor
+	if len(rows) > size {
+		rows = rows[:size]
+		last := rows[size-1]
+		next = &domfeed.Cursor{PublishedAt: last.Stamp, ClipID: last.ID, Collection: kind}
+	}
+	ids := make([]int64, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	return ids, next, nil
 }

@@ -8,7 +8,13 @@ import useApi from '../hooks/useApi.js'
 import { api } from '../lib/api.js'
 import { formatDuration, formatTime } from '../lib/format.js'
 
-export function ClipGrid({ clips, openClip }) {
+function Highlight({ title, query }) {
+  const at = query ? title.indexOf(query) : -1
+  if (at < 0) return title
+  return <>{title.slice(0, at)}<mark>{query}</mark>{title.slice(at + query.length)}</>
+}
+
+export function ClipGrid({ clips, openClip, query }) {
   return (
     <div className="pf-grid pf-profile-grid">
       {clips.map((clip) => {
@@ -24,7 +30,7 @@ export function ClipGrid({ clips, openClip }) {
             <ClipCover clipId={clip.clip_id} title={title} coverUrl={clip.cover_url}>
               {clip.duration_ms > 0 && <span className="pf-cover-badge">{formatDuration(clip.duration_ms)}</span>}
             </ClipCover>
-            <span className="pf-profile-clip-title">{title}</span>
+            <span className="pf-profile-clip-title"><Highlight title={title} query={query} /></span>
             <span className="pf-collection-byline">
               {clip.creator?.nickname && <span>{clip.creator.nickname}</span>}
               {clip.published_at && <span>{formatTime(clip.published_at)}</span>}
@@ -41,16 +47,33 @@ const empty = { likes: '还没有点赞的作品', saves: '还没有收藏的作
 export function Collection({ kind, q, openClip }) {
   const result = useApi(() => api.collection(kind, q), [kind, q])
   const items = result.data?.items || []
+  const cursor = result.data?.next_cursor
+  const more = useApi(() => api.collection(kind, q, cursor), [kind, q], { immediate: false })
+
+  async function appendPage() {
+    if (!cursor || more.loading) return
+    const page = await more.retry()
+    if (!page) return
+    const rows = new Map(items.map(item => [item.clip_id, item]))
+    for (const item of page.items) rows.set(item.clip_id, item)
+    result.setData({ ...page, items: [...rows.values()] })
+  }
+
   if (result.loading) return <p role="status">正在加载作品…</p>
   if (result.error) return <ErrorBanner message={result.error} onRetry={result.retry} />
   return (
     <section className="pf-profile-clips">
       <div className="pf-results-head">
-        <span>{kind === 'search' ? '按发布时间排序' : '按最近操作排序'} · 最多 50 条</span>
-        <button type="button" onClick={result.retry}><Icon name="refresh" size={16} /> 刷新</button>
+        <span>{kind === 'search' ? '按发布时间排序' : '按最近操作排序'} · 已加载 {items.length} 条</span>
+        <button type="button" disabled={more.loading} onClick={() => { more.setError(''); result.retry() }}><Icon name="refresh" size={16} /> 刷新</button>
       </div>
-      {items.length ? <ClipGrid clips={items} openClip={openClip} /> :
+      {items.length ? <ClipGrid clips={items} openClip={openClip} query={q} /> :
         <EmptyState title={empty[kind]} description={kind === 'search' ? '换个标题关键词试试。' : '新记录同步需要几秒，稍后可刷新查看。'} />}
+      {more.error ? <ErrorBanner message={more.error} onRetry={appendPage} /> : cursor && (
+        <button type="button" className="pf-ghost-btn pf-collection-more" disabled={more.loading} onClick={appendPage}>
+          {more.loading ? '正在加载…' : '加载更多作品'}
+        </button>
+      )}
     </section>
   )
 }

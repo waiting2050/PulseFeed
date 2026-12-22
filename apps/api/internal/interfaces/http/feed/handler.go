@@ -183,7 +183,7 @@ func (h *Handler) Collection(c *gin.Context) {
 		fail(c, 400, "未知的作品分类")
 		return
 	}
-	entries, err := h.service.Collection(c.Request.Context(), viewer, kind, q)
+	entries, next, err := h.service.Collection(c.Request.Context(), viewer, kind, q, c.Query("cursor"))
 	if err != nil {
 		mapError(c, err)
 		return
@@ -193,5 +193,5 @@ func (h *Handler) Collection(c *gin.Context) {
 		items = append(items, toFeedEntryResponse(entry))
 	}
 	c.Header("Cache-Control", "private, no-store")
-	ok(c, 200, feedResponse{Items: items})
+	ok(c, 200, feedResponse{Items: items, NextCursor: next, HasMore: next != ""})
 }

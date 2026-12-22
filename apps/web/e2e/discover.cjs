@@ -307,7 +307,14 @@ async function checkLibrary(browser, width) {
     if (pathname.endsWith('/relation')) data = { following_count: 12, follower_count: 36 }
     if (pathname.endsWith('/feed')) data = { items }
     if (pathname.endsWith('/clip-play-events')) events.push(route.request().postDataJSON())
-    if (pathname.endsWith('/collection')) data = { items: searchParams.get('kind') === 'likes' ? [items[0], items[2]] : items.filter(clip => clip.title.includes(searchParams.get('q') || '')) }
+    if (pathname.endsWith('/collection')) {
+      data = { items: items.filter(clip => clip.title.includes(searchParams.get('q') || '')) }
+      if (searchParams.get('kind') === 'likes') {
+        data = searchParams.get('cursor') === 'next'
+          ? { items: [items[0], items[2]] }
+          : { items: [items[0]], has_more: true, next_cursor: 'next' }
+      }
+    }
     if (pathname.endsWith('/messages')) data = { items: [{ id: 1, actor_id: 19, kind: 'LIKE', target_id: 31, title: '新的点赞', read: true }] }
     return route.fulfill({ json: { code: 0, data } })
   })
@@ -323,6 +330,9 @@ async function checkLibrary(browser, width) {
   await page.locator('.pf-profile-clip').nth(2).waitFor()
   await capture('library')
   await page.locator('.pf-library').getByText('点赞').click()
+  await page.click('.pf-collection-more')
+  await page.locator('.pf-profile-clip').nth(1).waitFor()
+  assert.equal(await page.locator('.pf-profile-clip').count(), 2)
   await page.locator('.pf-profile-clip').first().click()
   await page.click('button[aria-label="下一条"]')
   await page.waitForURL('**/clip/29?**')
@@ -331,6 +341,7 @@ async function checkLibrary(browser, width) {
   await page.getByRole('button', { name: '搜索作品', exact: true }).click()
   await page.fill('.pf-find input', '星湖')
   await page.click('.pf-find button')
+  await page.locator('.pf-profile-clip-title mark').waitFor()
   await page.click('.pf-profile-clip')
   await page.fill('#pf-comment-input', '晚风')
   await page.goBack()

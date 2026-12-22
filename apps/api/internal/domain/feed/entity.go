@@ -131,6 +131,7 @@ type FollowedCreator struct {
 // for-you 额外携带排序分数 score 与候选池快照 snapshot_at（D6 修正），保证跨分钟翻页稳定；
 // hot 使用 (score, clip_id) 严格递减，PublishedAt 不参与。
 type Cursor struct {
+	Collection  string    `json:"collection,omitempty"`
 	PublishedAt time.Time `json:"p"`
 	ClipID      int64     `json:"c"`
 	// Score 是推荐/热榜场景的排序分数，与 ClipID 组成 (score, clip_id) 严格小于过滤键。
