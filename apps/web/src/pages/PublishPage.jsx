@@ -84,6 +84,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
   useEffect(() => {
     remember(draftKey, title || description || file || cover ? { title, description, file, cover, session } : null)
   }, [draftKey, title, description, file, cover, session])
+  const coverInput = useRef(null)
   const activeUpload = useRef(null)
   useEffect(() => () => activeUpload.current?.abort(), [])
 
@@ -250,7 +251,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
         <div className="pf-form-card pf-material">
           <h2>视频素材</h2>
           {videoPreview && !previewFailed && (
-            <video ref={previewRef} className="pf-preview" src={videoPreview} controls playsInline
+            <video aria-label="视频预览" ref={previewRef} className="pf-preview" src={videoPreview} controls playsInline
               preload="auto" onLoadedData={() => setFrameReady(true)} onError={() => setPreviewFailed(true)} />
           )}
           {videoPreview && !previewFailed && (
@@ -266,13 +267,13 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
               setDragging(false)
               pickVideo(event.dataTransfer.files[0])
             }}>
-            <input id="pf-publish-file" type="file" aria-label="选择视频" accept=".mp4,.mov,.webm"
+            <input id="pf-publish-file" type="file" aria-label="选择视频" aria-describedby="pf-video-meta" accept=".mp4,.mov,.webm"
               onChange={event => { pickVideo(event.target.files?.[0]); event.target.value = '' }}
               disabled={submitting} />
             <span className="pf-file-icon"><Icon name="upload" size={24} /></span>
             <span className="pf-file-text">
               <strong>{file ? file.name : '拖入视频或点击选择'}</strong>
-              <span className="pf-file-meta">{file ? formatFileSize(file.size) + ' · 点击更换' : 'MP4 / MOV / WebM · 最大 512 MB'}</span>
+              <span className="pf-file-meta" id="pf-video-meta" role="status">{file ? formatFileSize(file.size) + ' · 点击更换' : 'MP4 / MOV / WebM · 最大 512 MB'}</span>
             </span>
           </label>
           {file && <div className="pf-preview-info">
@@ -345,7 +346,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
           <div className="pf-field pf-cover-picker">
             <label htmlFor="pf-publish-cover">作品封面（可选）</label>
             <label className="pf-file" htmlFor="pf-publish-cover">
-              <input id="pf-publish-cover" type="file" accept=".jpg,.jpeg,.png,.webp"
+              <input ref={coverInput} id="pf-publish-cover" type="file" accept=".jpg,.jpeg,.png,.webp"
                 onChange={handleCoverChange} disabled={submitting} />
               {coverPreview ? <img src={coverPreview} alt="封面预览" /> : <Icon name="plus" size={20} />}
               <span className="pf-file-text">{cover ? cover.name : '选择封面图片'}
@@ -353,7 +354,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
               </span>
             </label>
             {cover ? <button className="pf-ghost-btn" type="button" disabled={submitting}
-              onClick={() => setCover(null)}>移除封面</button> :
+              onClick={() => { setCover(null); coverInput.current.focus() }}>移除封面</button> :
               <span className="pf-field-hint">留空时将尝试使用视频首帧。</span>}
           </div>
 

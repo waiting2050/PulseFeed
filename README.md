@@ -7,6 +7,8 @@
 
 **PulseFeed** 是用 Go 和 React 构建的短视频平台。导入三条短片，就能从关注流一路试到搜索、收藏和连播。[看 10 秒演示](docs/screenshots/tour.gif)
 
+**免安装体验**　解压仓库 ZIP，打开 [scripts/demo/index.html](scripts/demo/index.html)，搜索「山」并收藏一条短片。离线版使用模拟数据，刷新后重置。也可在 [CI](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml) 的成功运行摘要中下载独立演示包 `pulsefeed-site`（保留 14 天）。
+
 - **发布可靠性**　作品和待投递事件在同一个 MySQL 事务中写入。进程中途退出后，Relay 可以继续投递。[查看故障恢复流程](#recovery)
 - **关注流分发**　粉丝数达到 1 万后，改为写入作者发件箱，读关注流时再与粉丝收件箱合并。[对照 GCFeed 的实现](#changes)
 - **热点请求合并**　本机最新流首页冷缓存实验中，10 批 × 64 个并发请求共触发 **10 次列表查询**。每批使用独立缓存键。[查看实验条件与 SQL](docs/latest-evidence.md)

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src 'self' file: data:; img-src 'self' file: data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PulseFeed · 山湖之间</title>
+<style>
+* { box-sizing:border-box }
+body { margin:auto; padding:0 5vw 3rem; max-width:1280px; background:#10131b; color:white; font:16px/1.6 system-ui,sans-serif; color-scheme:dark }
+header,nav,.row { display:flex; align-items:center; gap:12px; flex-wrap:wrap }
+header { justify-content:space-between; padding:20px 0; border-bottom:1px solid #30394a }
+strong { font-size:22px; letter-spacing:-1px }
+strong::before { content:"▶"; color:#fe2c55; text-shadow:-3px 0 #25f4ee; margin-right:9px }
+small { color:#25f4ee; letter-spacing:.08em }
+h1 { margin:32px 0 18px; font-size:clamp(28px,4vw,48px); line-height:1.2 }
+h2 { margin:0; font-size:21px }
+p { color:#bbc4d4; margin:6px 0 18px; font-size:14px }
+main { display:grid; grid-template-columns:minmax(0,2fr) minmax(275px,1fr); gap:30px }
+video { display:block; width:100%; aspect-ratio:16/9; background:#080a10; border-radius:16px; margin-bottom:16px }
+button,input { background:#242b39; color:white; font:inherit; font-size:15px; border:1px solid transparent; border-radius:12px; min-height:44px; padding:8px 14px }
+button { cursor:pointer }
+button:hover { background:#30394a }
+:focus-visible { outline:3px solid #25f4ee; outline-offset:3px }
+[aria-pressed=true] { color:#25f4ee; background:#153337 }
+#like[aria-pressed=true] { background:#462031; color:#ff9dae }
+#next { margin-left:auto; background:#fe2c55; color:#10131b; font-weight:800 }
+input { width:100%; margin:14px 0 }
+#list { display:grid; gap:10px }
+#list button { display:flex; align-items:center; gap:12px; text-align:left; padding:7px; background:#1c2230 }
+#list [aria-current=true] { border-color:#25f4ee }
+img { width:36%; aspect-ratio:16/9; border-radius:7px }
+span small { display:block; font-size:12px; color:#bbc4d4 }
+@media(max-width:780px) {
+  main { grid-template-columns:100%; gap:24px }
+  h1 { margin:18px 0 14px }
+  .row { gap:6px }
+  button { padding:8px 10px }
+}
+</style>
+<header><strong>PulseFeed</strong><small>离线体验</small></header>
+<h1>山湖之间</h1>
+<p>三段原创短片 · 接口与互动数据均为模拟，刷新即重置。</p>
+<main>
+  <section aria-label="播放器">
+    <video controls playsinline muted preload="auto"></video>
+    <h2 aria-live="polite"></h2>
+    <p id="caption"></p>
+    <div class="row">
+      <button id="like">♡ 点赞</button>
+      <button id="save">☆ 收藏</button>
+      <button id="next">下一条 →</button>
+    </div>
+    <p role="alert"></p>
+  </section>
+  <section aria-label="选片">
+    <nav aria-label="筛选"><button id="all">推荐</button><button id="saved">我的收藏</button></nav>
+    <input type="search" aria-label="搜索标题" placeholder="搜索标题，如「山」">
+    <div id="list"></div>
+    <p role="status"></p>
+  </section>
+</main>
+<script>
+const clips = [
+  { id:'dawn', title:'晨光穿过山谷', caption:'清晨的第一束光' },
+  { id:'dusk', title:'暮色与远山', caption:'日落前的四秒钟' },
+  { id:'moon', title:'月光下的星湖', caption:'等一颗星落在水里' },
+]
+const $ = selector => document.querySelector(selector)
+const video = $('video')
+let current = clips[0]
+let savedOnly = false
+let queue = []
+
+function refresh() {
+  const query = $('input').value.trim()
+  queue = clips.filter(c => (!savedOnly || c.saved) && c.title.includes(query))
+  $('#all').ariaPressed = String(!savedOnly)
+  $('#saved').ariaPressed = String(savedOnly)
+  $('#like').ariaPressed = String(!!current.liked)
+  $('#save').ariaPressed = String(!!current.saved)
+  $('#like').textContent = current.liked ? '♥ 已赞' : '♡ 点赞'
+  $('#save').textContent = current.saved ? '★ 已收藏' : '☆ 收藏'
+  $('#next').disabled = !queue.some(c => c !== current)
+  $('#next').style.opacity = $('#next').disabled ? '.5' : '1'
+  $('[role=status]').textContent = queue.length ? queue.length + ' 条短片'
+    : query ? '没有匹配的短片，请换个标题。' : '还没有收藏，试试播放器下方的收藏按钮。'
+  $('#list').replaceChildren(...queue.map(clip => {
+    const button = document.createElement('button')
+    button.innerHTML = '<img alt=""><span></span>'
+    button.querySelector('img').src = clip.id + '.jpg'
+    button.querySelector('span').textContent = clip.title
+    const label = document.createElement('small')
+    label.textContent = (clip === current ? '当前 · ' : '') + '00:04'
+    button.querySelector('span').append(label)
+    button.setAttribute('aria-current', String(clip === current))
+    button.onclick = () => select(clip, true)
+    return button
+  }))
+}
+
+function select(clip, play) {
+  $('[role=alert]').textContent = ''
+  current = clip
+  $('h2').textContent = video.ariaLabel = clip.title
+  $('#caption').textContent = clip.caption
+  video.poster = clip.id + '.jpg'
+  video.src = clip.id + '.mp4'
+  refresh()
+  if (play) {
+    history.replaceState(null, '', '#' + clip.id)
+    video.focus({preventScroll:true})
+    video.play().catch(error => {
+      if (error.name !== 'AbortError' && current === clip && !video.error)
+        $('[role=alert]').textContent = '请点击播放器开始播放。'
+    })
+  }
+}
+video.onerror = () => {
+  $('[role=alert]').textContent = '无法播放，请检查同目录的 MP4 文件和浏览器解码支持。'
+}
+$('#next').onclick = () => select(queue[(queue.indexOf(current) + 1) % queue.length], true)
+$('#like').onclick = () => { current.liked = !current.liked; refresh() }
+$('#save').onclick = () => { current.saved = !current.saved; refresh() }
+$('#saved').onclick = () => { savedOnly = true; refresh() }
+$('#all').onclick = () => { savedOnly = false; refresh() }
+$('input').oninput = refresh
+function openLink() {
+  select(clips.find(c => '#' + c.id === location.hash) || clips[0], false)
+}
+window.onhashchange = openLink
+openLink()
+</script>
+</html>
