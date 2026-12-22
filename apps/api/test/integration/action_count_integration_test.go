@@ -285,3 +285,77 @@ func TestActionReceiptRecovery(t *testing.T) {
 		}
 	}
 }
+
+// Pause only the first publish so another replica can retry before FinishAction.
+type receiptGate struct {
+	worker  syncActionPublisher
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p receiptGate) PublishActionChanged(ctx context.Context, event appaction.ActionChanged) error {
+	select {
+	case p.entered <- struct{}{}:
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	default:
+	}
+	return p.worker.PublishActionChanged(ctx, event)
+}
+
+func TestActionReceiptAcrossReplicas(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	const viewer int64 = 9227
+	id := seedActionClip(t, 9226, "receipt")
+	if err := testDB.Create(&infraclip.ClipStatsModel{ClipID: id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	defer testDB.Delete(&infraaction.ActionReceipt{}, "clip_id=?", id)
+	client, clear := scopedRedis(t)
+	repo := infraaction.New(testDB)
+	cache := infracache.NewFeedCache(client, infracache.WithActionStatsReader(infrafeed.New(testDB)), infracache.WithActionReader(repo))
+	gate := receiptGate{syncActionPublisher{worker: appaction.NewActionWorker(repo)}, make(chan struct{}, 1), make(chan struct{})}
+	first := appaction.New(repo, appaction.WithAsyncActionPipeline(cache, gate))
+	second := appaction.New(infraaction.New(testDB))
+	key := uniqueKey("replica")
+	done := make(chan error, 1)
+	go func() {
+		_, err := first.Like(ctx, viewer, id, key)
+		done <- err
+	}()
+	select {
+	case <-gate.entered:
+	case err := <-done:
+		t.Fatalf("did not reach async publisher: %v", err)
+	case <-ctx.Done():
+		close(gate.release)
+		<-done
+		t.Fatal(ctx.Err())
+	}
+	_, pending := second.Like(ctx, viewer, id, key)
+	close(gate.release)
+	if err := <-done; err != nil || !errors.Is(pending, dom.ErrActionConflict) {
+		t.Fatalf("first=%v pending retry=%v", err, pending)
+	}
+	if _, err := second.Unlike(ctx, viewer, id, key+"-off"); err != nil {
+		t.Fatal(err)
+	}
+	_, before, err := repo.LoadAction(ctx, viewer, id, dom.ActionLike)
+	if err != nil || before == 0 {
+		t.Fatal(before, err)
+	}
+	clear()
+	replay, err := first.Like(ctx, viewer, id, key)
+	if err != nil || replay == nil || replay.Changed || !replay.Active || replay.LikeCount != 1 {
+		t.Fatalf("expected original response without mutation: %+v err=%v", replay, err)
+	}
+	active, after, err := repo.LoadAction(ctx, viewer, id, dom.ActionLike)
+	likes, _ := readClipStats(t, id)
+	if err != nil || active || before != after || likes != 0 || len(gate.entered) != 0 {
+		t.Fatalf("active=%v versions=%d/%d likes=%d republished=%d err=%v", active, before, after, likes, len(gate.entered), err)
+	}
+}
