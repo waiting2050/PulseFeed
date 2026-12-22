@@ -2,16 +2,15 @@ import { updateFollow } from '../lib/follow.js'
 // ProfilePage.jsx 同时承载「我的主页」/me 与公开主页 /users/:userId：
 // 资料展示与编辑、关注/取关、关注/粉丝数弹窗列表、作品栅格游标分页。
 import React, { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import Avatar from '../components/Avatar.jsx'
 import EmptyState from '../components/EmptyState.jsx'
 import ErrorBanner from '../components/ErrorBanner.jsx'
 import Spinner from '../components/Spinner.jsx'
 import useApi from '../hooks/useApi.js'
-import { ClipGrid, Collection } from '../components/Collection.jsx'
+import { Collection } from '../components/Collection.jsx'
 import { api } from '../lib/api.js'
 
-const CLIP_LIMIT = 12
 const LIST_LIMIT = 20
 
 // useDialogFocus 锁住页面滚动、聚焦弹层并在 Esc 时关闭，Tab 在弹层内循环。
@@ -308,6 +307,7 @@ function RelationListModal({ userId, kind, onOpenUser, onClose }) {
 export default function ProfilePage({ feedOwner, me, onMeChange }) {
   const navigate = useNavigate()
   const params = useParams()
+  const location = useLocation()
   const [query, setQuery] = useSearchParams()
   const routeRaw = params.userId
   const myId = Number(me && me.user_id) || 0
@@ -318,11 +318,6 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
   const tab = isSelf && Object.hasOwn(sections, query.get('tab')) ? query.get('tab') : 'posts'
   const targetId = isSelf ? myId : routeUserId
 
-  const [clips, setClips] = useState([])
-  const [cursor, setCursor] = useState('')
-  const [hasMore, setHasMore] = useState(false)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [clipsError, setClipsError] = useState('')
   const [editing, setEditing] = useState(false)
   const [listKind, setListKind] = useState('')
   const [actionError, setActionError] = useState('')
@@ -336,62 +331,13 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
     [validRoute, targetId],
     { immediate: validRoute },
   )
-  const firstClips = useApi(
-    () => {
-      if (!validRoute || !targetId) return Promise.resolve(null)
-      return isSelf ? api.myClips({ limit: CLIP_LIMIT }) : api.userClips(targetId, { limit: CLIP_LIMIT })
-    },
-    [validRoute, targetId, isSelf],
-    { immediate: validRoute },
-  )
-
   useEffect(() => {
     profile.setData(null)
     stats.setData(null)
-    setClips([])
-    setCursor('')
-    setHasMore(false)
-    setClipsError('')
     setEditing(false)
     setListKind('')
     setActionError('')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetId, isSelf])
-
-  useEffect(() => {
-    if (!firstClips.data) return
-    setClips(firstClips.data.items || [])
-    setCursor(firstClips.data.next_cursor || '')
-    setHasMore(Boolean(firstClips.data.has_more))
-  }, [firstClips.data])
-
-  async function loadMore() {
-    if (!hasMore || loadingMore || !targetId) return
-    setLoadingMore(true)
-    setClipsError('')
-    try {
-      const data = isSelf
-        ? await api.myClips({ limit: CLIP_LIMIT, cursor })
-        : await api.userClips(targetId, { limit: CLIP_LIMIT, cursor })
-      setClips((prev) => {
-        const seen = new Set(prev.map((clip) => clip.clip_id))
-        const merged = [...prev]
-        for (const clip of data.items || []) {
-          if (!seen.has(clip.clip_id)) {
-            seen.add(clip.clip_id)
-            merged.push(clip)
-          }
-        }
-        return merged
-      })
-      setCursor(data.next_cursor || '')
-      setHasMore(Boolean(data.has_more))
-    } catch (err) {
-      setClipsError(err.message)
-    } finally {
-      setLoadingMore(false)
-    }
-  }
 
   async function toggleFollow() {
     if (!stats.data || followBusy || isSelf) return
@@ -417,11 +363,6 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
     } finally {
       setFollowBusy(false)
     }
-  }
-
-  function openClip(clip, queue) {
-    const from = isSelf ? '/me?tab=' + tab : `/users/${targetId}`
-    navigate(`/clip/${clip.clip_id}?from=${encodeURIComponent(from)}`, { state: { queue, feedOwner } })
   }
 
   function openUser(userId) {
@@ -529,46 +470,7 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
           ))}
         </nav>
       )}
-      {profile.data && tab !== 'posts' && <Collection key={tab} kind={tab} openClip={openClip} />}
-      {profile.data && tab === 'posts' ? (
-        <section className="pf-profile-clips" aria-labelledby="pf-profile-clips-title">
-          <div className={isSelf ? "pf-sr-only" : "pf-profile-section-head"}>
-            <h2 id="pf-profile-clips-title">{isSelf ? '我的作品' : '发布的作品'}</h2>
-            <span className="pf-page-hint">按发布时间倒序</span>
-          </div>
-
-          {firstClips.loading && clips.length === 0 ? (
-            <p className="pf-profile-list-state" role="status">
-              <Spinner label="正在加载作品" />
-              加载中…
-            </p>
-          ) : null}
-
-          <ErrorBanner message={firstClips.error} onRetry={firstClips.retry} />
-          {clipsError ? <ErrorBanner message={clipsError} onRetry={loadMore} /> : null}
-
-          {!firstClips.loading && !firstClips.error && clips.length === 0 ? (
-            <EmptyState icon="play" title={isSelf ? '发布你的第一条作品' : '还没有公开作品'}
-              description={isSelf ? '从一段视频开始，给主页添上第一帧。' : '稍后再来看看。'}
-              actionLabel={isSelf ? '选择视频' : undefined} onAction={() => navigate('/publish')} />
-          ) : null}
-
-          {clips.length > 0 ? (
-            <ClipGrid clips={clips} openClip={openClip} />
-          ) : null}
-
-          {hasMore ? (
-            <div className="pf-load-more">
-              <button type="button" className="pf-primary-btn" onClick={loadMore} disabled={loadingMore}>
-                {loadingMore ? <Spinner label="正在加载更多作品" /> : null}
-                {loadingMore ? '加载中…' : '加载更多'}
-              </button>
-            </div>
-          ) : clips.length > 0 ? (
-            <p className="pf-end">已经到底了</p>
-          ) : null}
-        </section>
-      ) : null}
+      {profile.data && <Collection key={location.key} kind={tab} feedOwner={feedOwner} userId={isSelf ? undefined : targetId} />}
 
       {editing && profile.data ? (
         <EditProfileModal profile={profile.data} onClose={() => setEditing(false)} onSaved={handleSaved} />

@@ -47,16 +47,29 @@ function usePreview(file) {
   return src
 }
 
+// A reselected file gets a different File object. Compare in bounded blocks
+// only when a previous create request still needs confirmation.
+async function sameFile(a, b, signal) {
+  if (a === b) return true
+  if (!a || !b || a.size !== b.size) return false
+  const block = 1024 * 1024
+  for (let offset = 0; offset < a.size; offset += block) {
+    signal.throwIfAborted()
+    const [x, y] = await Promise.all([a, b].map(file => file.slice(offset, offset + block).arrayBuffer()))
+    const left = new Uint8Array(x), right = new Uint8Array(y)
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
 export default function PublishPage({ feedOwner, onCreated, onPublished }) {
   const draftKey = 'publish:' + feedOwner
   const [saved] = useState(() => recall(draftKey))
   const [title, setTitle] = useState(saved?.title || '')
   const [description, setDescription] = useState(saved?.description || '')
-  useEffect(() => {
-    remember(draftKey, title || description ? { title, description } : null)
-  }, [draftKey, title, description])
-  const [file, setFile] = useState(null)
-  const [cover, setCover] = useState(null)
+  const [file, setFile] = useState(saved?.file || null)
+  const [cover, setCover] = useState(saved?.cover || null)
+  const previewRef = useRef(null)
   const coverPreview = usePreview(cover)
   const videoPreview = usePreview(file)
   const [dragging, setDragging] = useState(false)
@@ -64,11 +77,13 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
   const [stage, setStage] = useState('')
   const [uploadProgress, setUploadProgress] = useState(null)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState(saved ? '已恢复文案，请重新选择素材' : '')
-  // 发布幂等键按「一次提交」粒度保留：提交失败后手动重试沿用同一个 key，成功后清空。
-  const publishKeyRef = useRef('')
+  const [notice, setNotice] = useState(saved ? '已恢复本页草稿' : '')
+  const [session] = useState(() => saved?.session || { assets: new WeakMap(), pending: null })
+  const assets = session.assets
+  useEffect(() => {
+    remember(draftKey, title || description || file || cover ? { title, description, file, cover, session } : null)
+  }, [draftKey, title, description, file, cover, session])
   const activeUpload = useRef(null)
-  const [assets] = useState(() => new WeakMap())
   useEffect(() => () => activeUpload.current?.abort(), [])
 
   // File 对象按身份区分，替换同名文件也不能复用上一次的 URL。
@@ -90,11 +105,6 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
     assets.set(source, result)
     return result
   }
-
-  // 修改任一素材或文案即视为新提交；原样重试继续使用旧键。
-  useEffect(() => {
-    publishKeyRef.current = ''
-  }, [file, cover, title, description])
 
   const submitting = Boolean(stage)
   const titleLength = [...title.trim()].length
@@ -153,10 +163,16 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
     const { signal } = controller
     activeUpload.current = controller
     try {
-      if (!publishKeyRef.current) {
-        publishKeyRef.current = newClientId('pf')
-      }
       setUploadProgress(null)
+      setStage('uploading')
+      const pending = session.pending
+      const retry = pending && pending.title === title.trim() && pending.description === description.trim() &&
+        await sameFile(pending.file, file, signal) && await sameFile(pending.cover, cover, signal)
+      signal.throwIfAborted()
+      if (retry) {
+        assets.set(file, assets.get(pending.file))
+        if (cover) assets.set(cover, assets.get(pending.cover))
+      }
       // 短视频仍走单请求；超过 16MiB 时 uploadVideo 内部切到分片通道并回报进度。
       const uploaded = await uploadOnce(file, 'video', signal)
 
@@ -170,15 +186,22 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
 
       signal.throwIfAborted()
       setStage('creating')
+      const intent = retry ? pending : { file, cover, title: title.trim(), description: description.trim(), key: newClientId('pf') }
+      session.pending = intent
       await api.publishClip({
         title: title.trim(),
         description: description.trim(),
         fileUrl: uploaded.url,
         coverUrl,
         durationMs,
-        idempotencyKey: publishKeyRef.current,
+        idempotencyKey: intent.key,
       })
-      publishKeyRef.current = ''
+      if (session.pending === intent) {
+        session.pending = null
+        const latest = recall(draftKey)
+        if (latest?.file === file && latest.cover === cover && latest.title === title && latest.description === description) remember(draftKey, null)
+      }
+      if (signal.aborted) return
       setTitle('')
       setDescription('')
       setFile(null)
@@ -201,7 +224,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
         <div className="pf-form-card pf-material">
           <h2>视频素材</h2>
           {videoPreview && !previewFailed && (
-            <video className="pf-preview" src={videoPreview} controls playsInline
+            <video ref={previewRef} className="pf-preview" src={videoPreview} controls playsInline
               preload="auto" onError={() => setPreviewFailed(true)} />
           )}
           {previewFailed && file && <p role="status">当前浏览器无法预览这个视频，请检查文件格式。</p>}

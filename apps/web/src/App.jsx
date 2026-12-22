@@ -188,7 +188,7 @@ export default function App() {
             path="/clip/:clipId"
             element={
               <FeedPage
-                key={feedOwner}
+                key={feedOwner + (location.state?.key || '')}
                 feedOwner={feedOwner}
                 me={me}
                 onGoPublish={() => navigate('/publish')}
