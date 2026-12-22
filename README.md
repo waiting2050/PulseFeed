@@ -1,153 +1,377 @@
-<div align="center">
-
-<img src="docs/screenshots/pulsefeed.svg" alt="PulseFeed" width="104">
-
-# PulseFeed
-
-### 一个围绕 Feed 分发与消息可靠性的 Go 短视频系统
-
-从作品发布、异步分发，到关注流聚合与个性化推荐。
-
-<p>
-  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/waiting2050/PulseFeed/ci.yml?branch=main&label=CI&logo=github" alt="CI status"></a>
-  <img src="https://img.shields.io/badge/Go-Gin-00ADD8?logo=go&logoColor=white" alt="Go and Gin">
-  <img src="https://img.shields.io/badge/MySQL-Redis-4479A1?logo=mysql&logoColor=white" alt="MySQL and Redis">
-  <img src="https://img.shields.io/badge/RabbitMQ-Worker-FF6600?logo=rabbitmq&logoColor=white" alt="RabbitMQ and Worker">
-  <img src="https://img.shields.io/badge/Docker_Compose-React-2496ED?logo=docker&logoColor=white" alt="Docker Compose and React">
-</p>
-
-<a href="docs/screenshots/tour.gif"><strong>▶ 观看 10 秒产品演示</strong></a>
-&nbsp;·&nbsp;
-<a href="docs/project-guide.md#tour">完整功能导览</a>
-&nbsp;·&nbsp;
-<a href="docs/routes-snapshot.md">API 清单</a>
-
-</div>
+[![PulseFeed · Go 短视频分发与推荐系统，点击查看桌面与手机演示](docs/screenshots/discovery-cover.jpg)](#tour)
 
 <p align="center">
-  <img src="docs/screenshots/feed-1440.jpg" alt="PulseFeed 桌面端视频发现与 Feed 页面" width="82%">
+  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  　<a href="#quickstart"><strong>本地启动</strong></a>　·　<a href="#tour">界面预览</a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>　·　<a href="#engineering">技术问答</a>　·　<a href="docs/interaction-lab.md">实战课</a>
 </p>
 
-<p align="center">
-  <sub>桌面端浏览 · 视频播放 · 搜索互动 · 个人主页</sub>
-</p>
+**PulseFeed** 是一个用 Go 和 React 构建的短视频平台。用三条演示视频即可走通发布、分发、搜索、收藏和连续播放。[10 秒演示](docs/screenshots/tour.gif) · [故障恢复](#recovery)
 
----
+**一分钟看懂系统**　Gin API 把作品和待投递事件一起写入 MySQL，独立 Worker 经 RabbitMQ 接收任务并更新 Redis。读关注流时，系统合并粉丝收件箱和大作者发件箱，再补齐当前用户的互动状态。这样能减少大作者发布时的写入量，代价是读取时要合并多个来源。
 
-## 项目是什么
+| 发布后进程退出 | 百万粉丝作者发视频 | 最新流首页缓存失效 |
+| :--- | :--- | :--- |
+| [事务 Outbox](#design) 保留待投递事件，Relay 继续发送 | [推拉结合](#design) 在 1 万粉丝处切换分发路径 | [同页并发回源](docs/latest-evidence.md) 实测 640 次请求只触发 10 次列表查询¹ |
 
-PulseFeed 是一个使用 **Go** 构建的短视频应用。它不只是视频列表和 CRUD：项目重点实现了发布事件可靠投递、推拉结合的关注流、缓存回源合并，以及 API 与后台 Worker 的协作。
+¹ 本地 Latest 首页冷缓存实验，10 批 × 64 并发，每批使用独立缓存键。统计范围为列表查询，详见[测试条件](#verify)。
 
-**项目形态：模块化单体 + 独立 Worker。** 当前没有拆成微服务；API 与 Worker 共享领域模型和基础设施，通过 MySQL、Redis 与 RabbitMQ 协作。
+<a id="quickstart"></a>
 
-## 核心设计
+## 本地启动
 
-<table>
-  <tr>
-    <td width="50%">
-      <strong>01 · 可靠发布</strong><br>
-      作品与 Outbox 事件在同一 MySQL 事务提交；Relay 投递 RabbitMQ，收到 publisher confirm 后再标记完成。<br>
-      <a href="apps/api/internal/application/outbox/relay.go">查看 Relay 实现</a>
-    </td>
-    <td width="50%">
-      <strong>02 · 推拉结合 Feed</strong><br>
-      普通作者将作品分发到粉丝 Inbox；大作者写入自己的 Outbox，读取时再合并，避免发布时对大量粉丝逐一写入。<br>
-      <a href="apps/api/internal/application/clip/fanout_worker.go">查看分发 Worker</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <strong>03 · 并发回源控制</strong><br>
-      Feed 页缓存配合进程内 singleflight 合并同页并发回源；用户相关状态独立组装，避免把个性化结果混进共享缓存。<br>
-      <a href="apps/api/internal/application/feed/service.go">查看 Feed 服务</a>
-    </td>
-    <td width="50%">
-      <strong>04 · 幂等与异步处理</strong><br>
-      对消息重复投递、互动重试和分发重复写入分别设置幂等边界；Worker 承担耗时的分发与持久化任务。<br>
-      <a href="docs/project-guide.md#recovery">查看恢复与重放设计</a>
-    </td>
-  </tr>
-</table>
+安装 Docker Compose 和 Node.js 20+，在**仓库根目录**依次运行。以下命令适用于 PowerShell 和 Bash，使用默认端口。导入会在本地创建演示账号和作品。
 
-## 一条核心链路
-
-<p align="center">
-  <img src="docs/screenshots/following-path.svg" alt="作品发布经过 MySQL Outbox、Relay、RabbitMQ 和 Worker，最终进入粉丝 Inbox 或作者 Outbox" width="96%">
-</p>
-
-1. API 在一个事务中写入作品和待投递事件，提交后返回。
-2. Relay 读取 Outbox，向 RabbitMQ 发布并等待 broker confirm。
-3. Worker 消费事件：普通作者写粉丝 Inbox，大作者更新作者 Outbox。
-4. 关注流读取 Inbox 与已关注大作者的 Outbox，合并排序、去重并补齐作品卡片。
-
-**取舍：** 推拉结合降低大作者发布时的写放大，但增加了关注流读取时的合并成本。当前按 10,000 粉丝阈值切换分发策略，这是项目的实现参数，不是通用最佳值。
-
-## 工程验证
-
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <h2>216,000</h2>
-      <strong>连续成功请求</strong><br>
-      <sub>60 QPS · 60 分钟 · 零失败</sub>
-    </td>
-    <td align="center" width="33%">
-      <h2>6.58 ms</h2>
-      <strong>分钟 P99 最高值</strong><br>
-      <sub>本机固定速率最新流读取</sub>
-    </td>
-    <td align="center" width="33%">
-      <h2>2,956 QPS</h2>
-      <strong>Nginx 入口短测吞吐</strong><br>
-      <sub>1,000 并发 · P99 约 732 ms</sub>
-    </td>
-  </tr>
-</table>
-
-这些数据来自不同测试，不能互相替代：一小时测试验证固定 60 QPS 下的持续读取；1,000 并发数据是本机 10 秒短测，尾延迟仍然偏高，**不代表线上容量或高并发问题已经解决**。
-
-项目还包含真实 MySQL / Redis / RabbitMQ 集成测试、Go race 检测、Web 构建与测试、Docker Compose 镜像构建，以及 Prometheus / Grafana 监控配置。
-
-- [一小时稳定性测试与原始数据](docs/feed-performance.md)
-- [缓存回源、SQL 执行计划与证据](docs/latest-evidence.md)
-- [部署验收与故障恢复](docs/deployment-validation.md)
-- [CI 工作流](.github/workflows/ci.yml)
-
-## 本地运行
-
-需要 Docker Compose 与 Node.js 20+。在仓库根目录执行：
-
-```bash
+```sh
 docker compose -f apps/docker-compose.yml up -d --build --wait
 node scripts/seed-demo.mjs
+node scripts/seed-demo.mjs --check
 ```
 
-打开 **http://localhost:8088**，使用初始化命令输出的观众账号登录。
+打开 [Web](http://localhost:8088)，使用终端输出的观众账号和本地 `.pulsefeed-demo-8090.json` 中的 `password` 登录。请勿分享这个文件。进入「关注」，稍等几秒后应能看到两位作者的三条短片。
 
-只想先看界面？也可以直接打开 [离线演示页](scripts/demo/index.html)。离线版使用模拟数据，不连接后端。
+[更换端口、独立演示环境和数据核对](docs/local-setup.md) · [10 秒操作演示](docs/screenshots/tour.gif)
 
-## 技术栈
+<details>
+<summary>日常停启和故障检查（保留本地数据）</summary>
 
-**后端**　Go · Gin · GORM
+在仓库根目录按需运行。以下命令针对默认项目，使用自定义项目名时请保持与启动时相同。
 
-**数据与消息**　MySQL · Redis · RabbitMQ
+```sh
+# 查看每个服务的运行和健康状态
+docker compose -f apps/docker-compose.yml ps -a
+# 停止服务，保留容器和数据卷
+docker compose -f apps/docker-compose.yml stop
+# 再次启动已有容器
+docker compose -f apps/docker-compose.yml start
+```
 
-**前端与交付**　React · TypeScript · Docker Compose · GitHub Actions
+如果 Worker 反复重启且日志出现 `lookup mysql`，先查看 MySQL、Redis 和 RabbitMQ 是否已启动。需要补建缺失容器时运行 `docker compose -f apps/docker-compose.yml up -d --wait`，再检查 [API 健康状态](http://localhost:8090/health)。
 
-**可观测性**　Prometheus · Grafana
+</details>
 
-## 项目文档
+<a id="tour"></a>
 
-| 想了解什么 | 从这里开始 |
+## 产品演示
+
+[桌面发现页](docs/screenshots/feed-1440.jpg) · [手机发现页](docs/screenshots/feed-390.jpg) · [桌面播放](docs/screenshots/watch-1440.jpg) · [个人主页](docs/screenshots/library-1440.jpg)
+
+<p align="center">
+  <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="桌面端大图与网格"></a>
+  <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
+</p>
+
+点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。返回同一频道时，在当前标签页恢复上次的浏览位置。
+
+### 试用路径
+
+1. **搜一条。** 输入“星湖”，按近 7 天或近 30 天筛选。搜索记录只在本标签页保留最近 8 个词，可手动清空。[手机截图](docs/screenshots/search-390.jpg)
+2. **看下一条。** 从收藏夹打开详情，点击「连播」。到页尾继续读收藏，返回时恢复原列表和滚动位置。点赞、历史、搜索、作者作品也支持跨页播放。
+3. **试试播放器。** 选择 0.75× 至 2× 倍速，桌面悬停进度条预览画面，支持的浏览器可切换画中画。省流模式下悬停只显示时间。
+4. **发自己的作品。** 拖入视频，暂停在喜欢的画面，截取封面。超过 16 MiB 自动分片，速度与剩余时间按本次新增的上传量估算。[截帧演示](docs/screenshots/publish-frame.jpg)
+
+<p align="center">
+  <a href="docs/screenshots/watch-390.jpg"><img width="38%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、沉浸、倍速和连播"></a>
+  <a href="docs/screenshots/library-390.jpg"><img width="38%" src="docs/screenshots/library-390.jpg" alt="手机端个人主页与收藏网格"></a>
+</p>
+
+站内切换会保留最近四个打开过详情的来源列表、播放位置、倍速及草稿。发布失败后可返回原页重试。刷新、关页、退出账号会清除这些内存记录。分片续传另有会话记录，刷新后需重新选择同一视频。
+
+<sub>以上为 [Chrome 自动验收](apps/web/e2e/discover.cjs) 对生产构建的截图。视频来自仓库原创素材，用户、互动计数和时间为演示数据。</sub>
+
+<details>
+<summary><strong>看 10 秒操作演示 · 播放、切换、收藏</strong></summary>
+
+![在 Chrome 中播放星湖短片，打开详情切换作品，收藏晨光，再回到网格](docs/screenshots/tour.gif)
+
+[查看取关后的手机空状态](docs/screenshots/empty-390.jpg)
+
+手机上在视频上半区快速上滑看下一条、下滑返回上一条。桌面端按 ↑ / ↓ 或在视频区域滚动。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。主评论和回复均可继续加载。评论未发出时，关闭详情会先请求确认。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+
+![桌面端登录页](docs/screenshots/access.png)
+
+</details>
+
+<details>
+<summary><strong>查看发布工作台、个人主页和消息中心</strong></summary>
+
+创建请求响应丢失时，返回发布页可复用原素材、上传地址与请求键。若重新选择素材，会按块比对是否与待确认的文件相同。文案或文件内容变化会生成新键。清空草稿不会删除已发布的作品。
+
+![截取视频画面并预览封面](docs/screenshots/publish-frame.jpg)
+
+<p align="center">
+  <img src="docs/screenshots/mine-sm.png" width="34%" alt="手机端个人主页和新发布的作品">
+  <img src="docs/screenshots/activity-sm.png" width="34%" alt="手机端点赞与关注通知">
+</p>
+
+消息支持按未读状态与类型筛选已加载的记录。点关注通知可访问对方主页，已读的互动消息也能再次打开。
+
+</details>
+
+<sub>截帧图来自 Chrome 自动化用例。个人主页、点赞和关注通知来自本地测试账号。</sub>
+
+<a id="design"></a>
+
+## 分发架构
+
+<details>
+<summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
+
+```mermaid
+flowchart TD
+  web["React · Web"] --> api["Gin API"]
+  api -->|"作品、事件与查询"| db[("MySQL")]
+  api -->|"页缓存、计数与索引"| cache[("Redis")]
+  api -->|"互动消息"| mq["RabbitMQ"]
+  subgraph worker["Worker 进程"]
+    relay["Outbox Relay"]
+    consume["分发、互动、向量与播放事件消费者"]
+  end
+  db -->|"读取待发事件"| relay
+  relay -->|"投递并等待确认"| mq
+  mq --> consume
+  consume -->|"更新关注流"| cache
+  consume -->|"持久化"| db
+  prom["Prometheus"] -.->|"抓取指标"| api
+  prom -.->|"抓取指标"| worker
+  grafana["Grafana"] -->|"查询"| prom
+```
+
+[API 组装](apps/api/internal/interfaces/http/router/router.go) · [Worker 启动](apps/api/cmd/worker/main.go) · [监控配置](apps/monitoring/prometheus.yml) · [架构说明](docs/architecture.md)
+
+</details>
+
+<a id="recovery"></a>
+
+<details>
+<summary><strong>故障恢复图 · 如何判断重试是否安全</strong></summary>
+
+```mermaid
+flowchart TD
+  A["互动请求重试"] --> B{"用户和请求键已存在？"}
+  B -->|否| C["占位后执行，异步失败可回退同步写"]
+  B -->|是| D{"同作品、动作和目标状态？"}
+  D -->|否| E["409，核对请求"]
+  D -->|是| F{"已有响应？"}
+  F -->|是| G["返回已存结果"]
+  F -->|否| H{"动作事务已提交？"}
+  H -->|是| I["只读当前状态与计数，补存回执"]
+  H -->|否| J["409，刷新核对，不重做"]
+```
+
+**为什么保留 API 和 Worker 两个进程？** 两者共享模型与事务边界。Worker 可独立处理积压，HTTP 请求不用等待全量分发。代价是共享数据库，迁移需兼容两个版本。当前规模下继续按模块拆分服务会增加网络调用和一致性维护成本。
+
+**依赖故障时怎么做？** Redis 页缓存失败可回源 MySQL，需留意连接池等待。已配置 RabbitMQ 时，发布事务会留下待投递事件，Relay 恢复后重试。互动发布失败另走同步落库。详见[恢复实验与边界](docs/optimization-plan.md)。
+</details>
+
+<details>
+<summary><strong>为什么取消后重试旧请求不会重新点赞？</strong></summary>
+
+```mermaid
+sequenceDiagram
+  participant W as 浏览器
+  participant A as API
+  participant D as MySQL 回执
+  participant R as Redis 与投递链路
+  W->>A: 点赞 K1
+  A->>D: 按用户与 K1 占位
+  A->>R: 更新状态并投递
+  A->>D: 保存 K1 结果
+  W->>A: 取消 K2
+  A->>D: 为 K2 占位
+  A->>R: 更新为未点赞并投递
+  A->>D: 保存 K2 结果
+  W->>A: 重试 K1
+  A->>D: 命中已有回执
+  A-->>W: 返回 K1 当时的结果，跳过写入
+```
+
+图示为携带键的正常异步路径。已保存的成功回执描述原请求结果。若只有事务提交标记，恢复时记录的是那一刻的数据库状态，可能已包含后续操作。缺省键只保证连续写入相同状态不会重复计数。保留期限、冲突与故障窗口见[一致性说明](docs/architecture.md)。
+</details>
+
+### 一条视频如何进入关注流
+
+启用消息队列后，作者发布视频时，API 将作品和待投递事件写入同一个 MySQL 事务。提交后即可返回，粉丝数量决定 Worker 接下来要写多少份索引。
+
+![Relay 将事务事件发到 RabbitMQ，Worker 为不足一万粉丝的作者写粉丝收件箱，达到一万时改写作者发件箱，读关注流时合并](docs/screenshots/fanout.svg)
+
+| 环节 | 设计取舍 | 源码 |
+| --- | --- | --- |
+| 发布 | 进程在提交后退出，Relay 仍能找到待发事件。若消息已确认但状态更新失败，下轮可能重复投递。 | [事务写入](apps/api/internal/application/clip/service.go) · [Relay](apps/api/internal/application/outbox/relay.go) |
+| 分发 | 粉丝少于 **1 万**时，按批写入每位粉丝的 Redis Inbox。达到阈值后只写作者的 Redis Outbox，减少发布时的写入量。 | [分发 Worker](apps/api/internal/application/clip/fanout_worker.go) |
+| 读取 | 读者打开关注流时，合并收件箱和所关注大号的作品索引，按当前关注关系过滤。Redis 不可用时回源 MySQL。 | [关注流合并](apps/api/internal/application/feed/following.go) |
+
+> **两个 Outbox 各存什么？** MySQL 里存等待投递的事件，解决发布后的消息恢复问题。Redis 里存作者的作品索引，供粉丝读关注流时拉取。
+
+### 四种 Feed 的读取路径
+
+| 场景 | 数据路径 |
 | --- | --- |
-| 架构、关键流程、设计取舍 | [项目工程手册](docs/project-guide.md) |
-| 模块边界与系统结构 | [架构说明](docs/architecture.md) |
-| 本地启动、环境变量与演示数据 | [本地启动指南](docs/local-setup.md) |
-| API 路由与请求示例 | [API 清单](docs/routes-snapshot.md) |
-| 性能测试、监控与告警 | [性能与监控报告](docs/feed-performance.md) |
+| [最新](apps/api/internal/application/feed/service.go) | 按发布时间和 ID 翻页，页缓存配合 singleflight 合并并发回源，空结果短期缓存。 |
+| [热门](apps/api/internal/application/feed/hot.go) | 合并最近 60 个 Redis 分钟桶的互动净变化。MySQL 兜底按累计互动和发布时间衰减计算，排名可能不同。 |
+| [关注](apps/api/internal/application/feed/following.go) | 合并关注作者的推送与拉取结果，批量补齐卡片和计数。 |
+| [推荐](apps/api/internal/application/feed/for_you.go) | 过滤近期曝光，用历史播放和完播构建兴趣向量。跳过整页缓存，卡片不足时最多再读一轮。 |
 
----
+标题经 [N-gram 特征哈希](apps/api/internal/domain/embedding/hash_ngram.go) 生成 256 维向量。相似度依赖文本片段重合，对同义表达的识别能力有限。分页快照固定时间基准，互动计数仍会变化。
 
-<div align="center">
-  <sub>Built with Go · Designed around reliable delivery, feed fanout and measurable engineering trade-offs.</sub>
-</div>
+<a id="verify"></a>
+
+## 性能实测
+
+### 1000 并发下的最新流首页
+
+在 Windows 本机 Docker 中，经 Nginx 匿名请求同一页 20 条作品，每轮发压 10 秒。两轮均无失败。只请求列表，不传输视频。
+
+![同机 1000 并发下 QPS 提高 47.7%，P99 下降 18.4%](docs/screenshots/feed-metrics.svg)
+
+| Nginx 入口 | QPS | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| 基线 82e45b9 | 2,001.75 | 586.58 ms | 897.14 ms |
+| 复用上游连接、合并同页读取 | 2,956.58 | 349.90 ms | 732.05 ms |
+
+这组历史短测使用基础响应校验，未逐条核对预期作品 ID。吞吐提高约 48%，P99 降低约 18%，仍超过 700 ms。单机短测受预热和本机负载影响，不能据此估算线上容量。[查看分步对照、复测命令和稳定性测试方法](docs/feed-performance.md)
+
+### 一小时稳定性测试
+
+版本 `7bb258c` 在本机通过 Nginx 以 **60 QPS** 匿名读取最新流。60 分钟共 **216,000 次正式请求，零失败、零跳过**。各分钟 P99 最高 6.58 ms，数据库连接等待未增加。该轮单独测量固定速率下的列表读取，不含视频传输与混合读写。
+
+[采样方法与内存变化](docs/feed-performance.md#一小时稳定性测试) · [逐分钟 CSV](docs/soak-2026-12-22.csv)
+
+<details>
+<summary>早期固定速率测试与复测条件</summary>
+
+
+[为什么 593 次缓存未命中只查了 10 次列表？查看冷热对照、SQL 执行计划和监控自检](docs/latest-evidence.md)
+
+**最新流固定首页** · Windows 本机 Docker · 预热后重复请求 `GET /api/feed?scene=latest&limit=20`
+
+| 实际 QPS | 时长 | 成功/请求 | P95 | P99 |
+| ---: | ---: | ---: | ---: | ---: |
+| 60 | 15 秒 | 900/900 | 7.84 ms | 11.02 ms |
+| 120 | 30 秒 | 3,600/3,600 | 11.48 ms | 23.52 ms |
+
+120 QPS 档的 3,600 次请求中，页缓存命中 3,591 次。表中是客户端延迟，仅反映本地热点页短测。运行镜像未标记提交版本，无法据此判断版本间的性能变化。
+
+[完整报告与 Prometheus 截图](docs/verification-2026-12-19.md)　·　[本地压测脚本](scripts/bench-feed.mjs)　·　[CI 记录](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml)
+
+</details>
+
+<details>
+<summary><strong>同一页同时收到 64 个请求，会触发多少次加载？</strong></summary>
+
+| 同一批请求数 | 关闭缓存 | 冷缓存 + singleflight | 热缓存 |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 1 | 0 |
+| 16 | 16 | 1 | 0 |
+| 64 | 64 | 1 | 0 |
+
+表格统计每批平均调用 `Strategy.Load` 的次数。每档运行 20 批，同一进程、同一页，使用内存缓存替身，每次模拟读取等待 5 ms。冷缓存每批重置，热缓存预先填充。结果体现了合并回源的效果，不能换算为真实 SQL 次数或线上提速倍数。
+
+在 `apps/api` 目录运行 [Go 基准](apps/api/internal/application/feed/burst_test.go)。
+
+```bash
+go test ./internal/application/feed -run '^$' -bench '^BenchmarkLatestBurst$' -benchtime=20x
+```
+
+</details>
+
+<details>
+<summary><strong>Grafana 实拍 · Feed 延迟、缓存命中率与服务健康</strong></summary>
+
+![Grafana 本地实测面板](docs/screenshots/grafana.png)
+
+截图来自另一次本地最新流并发测试（每页 10 条）。面板采用 5 分钟滑动窗口，服务端 P95、P99 由直方图估算。上方固定速率测试每页 20 条，记录客户端耗时，两组数据不能直接对比。
+
+</details>
+
+<details>
+<summary>复现最新流短测（本地只读）</summary>
+
+启动本地 API，确保「最新」里至少有一条已发布作品。用 Node.js 20+ 从仓库根目录运行：
+
+```bash
+node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
+```
+
+如果宿主端口改成了 18090，就把参数换成 `--port=18090`。脚本只访问本机回环地址，报告实测 QPS、失败数、跳过数、P95/P99 和可读的指标增量。客户端跟不上目标速率时会列出跳过的请求，并停止升档。它不会清缓存、创建账号或修改作品。
+
+</details>
+
+## 运维与自动化验证
+
+<details>
+<summary>只读盘点本地上传素材</summary>
+
+在运行默认 Compose 服务的 `apps` 目录执行 `node ../scripts/audit-media.mjs`，使用与启动时相同的 Compose 项目和配置。脚本扫描视频、封面与头像的文件元数据，核对作品、用户资料和分片会话中的引用，包括已隐藏作品。无需读取媒体内容。
+
+未被引用且修改已满 7 天的文件列为候选，报告给出数量、字节数和最多 20 条路径。两个数据源没有共享快照，草稿和外部引用也可能仍在使用文件。请人工核实，脚本不会删除文件。仅适用于小规模本地环境。
+
+</details>
+
+<details>
+<summary>启动可选监控</summary>
+
+在 `apps` 目录运行 `docker compose --profile monitoring up -d prometheus grafana`。Grafana 默认端口为 3000，Prometheus 为 19090。默认凭据仅供本地开发使用。通过 [抓取目标](http://localhost:19090/targets) 核对 API 和 Worker，在 [告警页](http://localhost:19090/alerts) 查看 [8 条告警规则](docs/feed-performance.md#告警排查)。外部通知需另配 Alertmanager 和接收渠道。
+
+</details>
+
+<details>
+<summary>后端测试与前端构建</summary>
+
+```bash
+cd apps/api
+go build ./...
+go vet ./...
+go test ./...
+# 配置真实 MySQL / Redis / RabbitMQ 后运行集成测试：
+go test -tags=integration ./test/integration -v -count=1
+```
+
+```bash
+# 从仓库根目录进入前端
+cd apps/web
+npm ci
+npm run test
+npm run build
+```
+
+[CI 配置](.github/workflows/ci.yml) 对后端执行格式检查、构建、vet 和默认测试。Web 运行 Node 单测、演示脚本测试和生产构建。PR 与 main 还会用 Chrome 检查 320、390、768、1440 四种宽度的发现页。[媒体加载测试](docs/web-validation.md#卡片加载和播放首帧) 核对省流量与 2G 模式下点击前的视频请求数和点击后的播放首帧。运行产物 `discovery-previews` 包含界面截图和封面。
+
+PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，运行带 `integration` 标签的集成测试，并对 Feed、缓存、互动和 MQ 运行 `go test -race`。分支上的默认 Go 测试不包含这组验证。
+
+</details>
+
+<a id="engineering"></a>
+
+## 技术问答与源码
+
+[用 9 道练习复盘重试、播放顺序、联合游标和压测](docs/interaction-lab.md) · [固定数据集复测方法](docs/feed-performance.md)
+
+| 问题 | 设计与取舍 | 验证 |
+| --- | --- | --- |
+| 同一热点页怎样减少 Redis 读取？ | [合并同版本、同摘要的并发读取](apps/api/internal/application/feed/service.go)，复制公开条目后再填登录用户状态。 | [冷缓存与真实 SQL](docs/latest-evidence.md) |
+| 发布成功后，消息没发出去怎么办？ | [事务记录与重投](apps/api/internal/application/outbox/relay.go)保留恢复路径，消费者仍要处理重复投递。 | [消息故障演练](docs/deployment-validation.md) |
+| 点赞后立刻取消，页面怎样保持一致？ | [每个作品和动作串行提交](apps/web/src/lib/actionQueue.js)，服务端确认后同步已缓存的频道。 | [浏览器和接口回归](docs/web-validation.md) |
+| 看完详情为什么不能再记一次跳过？ | [播放事件](apps/web/src/lib/playEvents.js)关联请求与作品，[兴趣计算](apps/api/internal/application/recommendation/service.go)会降低跳过作品的权重。 | [连播与事件断言](apps/web/e2e/discover.cjs) |
+
+## 已知限制与后续方向
+
+- 目前是学习型复现项目，未承诺生产级吞吐量或高可用。
+- 互动异步写入存在一致性窗口。[对账回归](docs/delivery-rehearsal.md#repair) 覆盖并发写入和读取失败，仍需验证长时间积压的恢复表现。
+- 推荐是轻量文本向量基线，不是训练过的深度推荐模型。
+- 媒体本地存储与多实例部署需要共享存储方案；K8s 清单未经集群级验证。
+- 浏览器演练包含登录、播放、收藏和移动端发布。模拟接口测试覆盖评论分页、失败重试与草稿保护。[隔离 Compose 演练](.github/workflows/rehearse.yml) 还会在桌面与手机宽度下发表真实评论、回复并刷新核对。
+
+## 详细文档
+
+在仓库根目录运行 `node --test scripts/docs.test.mjs`，可离线检查 README 的本地文件、页内导航和接口清单。接口检查比对路由方法与路径，字段和鉴权仍需单独核对。
+
+- [性能对照、长测与监控告警](docs/feed-performance.md)
+- [部署验证与故障恢复](docs/deployment-validation.md)
+- [优化优先级和验收记录](docs/optimization-plan.md)
+- [前端体验与文档验收](docs/web-validation.md)
+- [连点回退、断点续传与镜像回滚实录](docs/delivery-rehearsal.md)
+- [架构与数据流](docs/architecture.md)
+- [接口与端口](docs/routes-snapshot.md)
+- [分片上传设计](docs/chunked-upload-design.md)
+- [前端设计记录](docs/frontend-redesign.md)
+- [完整工程参考](docs/engineering-reference.md)
