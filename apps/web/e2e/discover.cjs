@@ -195,6 +195,7 @@ async function check(browser, width) {
 async function checkSessionAndComments(browser, width) {
   const page = await browser.newPage({ viewport: { width, height: 844 } })
   page.setDefaultTimeout(6000)
+  const commentKeys = []
   let registrations = 0
   let logins = 0
   let attempts = 0
@@ -218,6 +219,8 @@ async function checkSessionAndComments(browser, width) {
       data = { items: searchParams.get('scene') === 'following' && !following ? [] : [clip] }
     }
     if (pathname.endsWith('/comments') && route.request().method() === 'POST') {
+      commentKeys.push(route.request().headers()['idempotency-key'])
+      if (commentKeys.length === 1) return route.abort('connectionreset')
       data = { id: 25, user_id: 900, content: route.request().postDataJSON().content, comment_count: 25 }
     } else if (pathname.endsWith('/comments')) {
       if (searchParams.get('cursor') === 'more') {
@@ -257,9 +260,16 @@ async function checkSessionAndComments(browser, width) {
   assert.equal(await page.locator('.pf-comment-item').count(), 24)
   assert.equal(await page.inputValue('#pf-comment-input'), '未发草稿')
   await page.click('.pf-comment-form button')
+  await page.waitForSelector('.pf-comment-form button:enabled')
+  await page.goBack()
+  await page.click('.pf-card-title-btn')
+  assert.equal(await page.inputValue('#pf-comment-input'), '未发草稿')
+  await page.click('.pf-comment-form button')
   await page.locator('.pf-comment-text').filter({ hasText: '未发草稿' }).waitFor({ state: 'attached' })
   assert.equal(await page.inputValue('#pf-comment-input'), '')
-  assert.equal(await page.locator('.pf-comment-item').count(), 25)
+  assert.ok(commentKeys[0])
+  assert.deepEqual(commentKeys, [commentKeys[0], commentKeys[0]])
+  assert.equal(await page.locator('.pf-comment-item').count(), 21)
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '退出登录' }).click()
   assert.equal(await page.inputValue('#pf-password'), '')
@@ -297,7 +307,14 @@ async function checkLibrary(browser, width) {
     if (pathname.endsWith('/relation')) data = { following_count: 12, follower_count: 36 }
     if (pathname.endsWith('/feed')) data = { items }
     if (pathname.endsWith('/clip-play-events')) events.push(route.request().postDataJSON())
-    if (pathname.endsWith('/collection')) data = { items: items.filter(clip => clip.title.includes(searchParams.get('q') || '')) }
+    if (pathname.endsWith('/collection')) {
+      data = { items: items.filter(clip => clip.title.includes(searchParams.get('q') || '')) }
+      if (searchParams.get('kind') === 'likes') {
+        data = searchParams.get('cursor') === 'next'
+          ? { items: [items[0], items[2]] }
+          : { items: [items[0]], has_more: true, next_cursor: 'next' }
+      }
+    }
     if (pathname.endsWith('/messages')) data = { items: [{ id: 1, actor_id: 19, kind: 'LIKE', target_id: 31, title: '新的点赞', read: true }] }
     return route.fulfill({ json: { code: 0, data } })
   })
@@ -312,9 +329,19 @@ async function checkLibrary(browser, width) {
   await page.locator('.pf-library').getByText('收藏').click()
   await page.locator('.pf-profile-clip').nth(2).waitFor()
   await capture('library')
+  await page.locator('.pf-library').getByText('点赞').click()
+  await page.click('.pf-collection-more')
+  await page.locator('.pf-profile-clip').nth(1).waitFor()
+  assert.equal(await page.locator('.pf-profile-clip').count(), 2)
+  await page.locator('.pf-profile-clip').first().click()
+  await page.click('button[aria-label="下一条"]')
+  await page.waitForURL('**/clip/29?**')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.pf-library')
   await page.getByRole('button', { name: '搜索作品', exact: true }).click()
   await page.fill('.pf-find input', '星湖')
   await page.click('.pf-find button')
+  await page.locator('.pf-profile-clip-title mark').waitFor()
   await page.click('.pf-profile-clip')
   await page.fill('#pf-comment-input', '晚风')
   await page.goBack()

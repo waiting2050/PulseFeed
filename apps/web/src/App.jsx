@@ -174,7 +174,7 @@ export default function App() {
               />
             }
           />
-          <Route path="/search" element={<SearchPage key={feedOwner + location.search} />} />
+          <Route path="/search" element={<SearchPage feedOwner={feedOwner} key={feedOwner + location.search} />} />
           <Route path="/publish" element={<PublishPage key={feedOwner} feedOwner={feedOwner}
             onCreated={() => clearFeedProgress(feedOwner, 'latest')}
             onPublished={() => navigate('/me')}

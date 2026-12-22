@@ -124,6 +124,7 @@ func runIntegration(m *testing.M) (code int) {
 		&infraimpression.ImpressionModel{},
 		&infraembedding.ClipEmbeddingModel{},
 		&infraaction.ActionModel{},
+		&infraaction.ActionReceipt{},
 		&infraaction.CommentModel{},
 		&infraplayback.QoSReportModel{},
 		&infraoutbox.EventModel{},

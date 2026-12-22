@@ -41,3 +41,20 @@ test('fixed clients wait for responses, count failures and stop issuing requests
     return true
   })
 })
+
+test('fixed dataset rejects partial or reordered pages even on HTTP 200', async t => {
+  let issued = 0
+  const server = createServer((req, res) => {
+    if (req.url === '/metrics') return res.end()
+    const ids = ++issued <= 10 ? [3, 2] : issued % 2 ? [3] : [2, 3]
+    res.end(JSON.stringify({ code: 0, data: { items: ids.map(clip_id => ({ clip_id })) } }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  await assert.rejects(run('--port=' + server.address().port, '--expect-ids=3,2', '--concurrency=1:3'), err => {
+    const [row] = JSON.parse(err.stdout).runs
+    assert.equal(row.successful, 0)
+    assert.equal(row.outcomes.invalid_page, 10)
+    return true
+  })
+})

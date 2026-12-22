@@ -25,6 +25,7 @@ func Models() []any {
 		&infraclip.ClipModel{},
 		&infraclip.ClipStatsModel{},
 		&infraaction.ActionModel{},
+		&infraaction.ActionReceipt{},
 		&infraaction.CommentModel{},
 		&infrarelation.FollowModel{},
 		&infrarelation.UserStatsModel{},

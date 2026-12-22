@@ -51,14 +51,13 @@ export default function DetailSheet({ item, feedOwner, scene, continuous, setCon
   const [submitError, setSubmitError] = useState('')
   const [added, setAdded] = useState([])
   const [replyTarget, setReplyTarget] = useState(() => recall(draftKey)?.target || null)
+  const commentKeyRef = useRef(recall(draftKey)?.pending || {})
   useEffect(() => {
-    remember(draftKey, draft ? { text: draft, target: replyTarget } : null)
+    remember(draftKey, draft ? { text: draft, target: replyTarget, pending: commentKeyRef.current } : null)
   }, [draft, replyTarget, draftKey])
   const [openThread, setOpenThread] = useState(null)
   const [postedReplies, setPostedReplies] = useState({})
   const commentInputRef = useRef(null)
-  // 评论幂等键按「一次提交意图」复用：内容不变的重试沿用同一个 key，成功后清空。
-  const commentKeyRef = useRef({ key: '', content: '' })
 
   const comments = useComments(item.clip_id)
   const guard = useRef(null)
@@ -150,11 +149,14 @@ export default function DetailSheet({ item, feedOwner, scene, continuous, setCon
       if (!pending.key || pending.content !== content || pending.targetId !== targetId) {
         commentKeyRef.current = { key: newClientId('pf'), content, targetId }
       }
+      const intent = commentKeyRef.current
+      remember(draftKey, { text: draft, target: replyTarget, pending: intent })
       setSubmitting(true)
       setSubmitError('')
       try {
-        const created = await api.createComment(item.clip_id, content, commentKeyRef.current.key, targetId)
-        remember(draftKey, null)
+        const created = await api.createComment(item.clip_id, content, intent.key, targetId)
+        const saved = recall(draftKey)
+        if (saved?.pending === intent && saved.text === draft && saved.target?.id === targetId) remember(draftKey, null)
         commentKeyRef.current = { key: '', content: '' }
         if (created.root_comment_id) {
           setPostedReplies((prev) => ({ ...prev, [created.root_comment_id]: created.id }))

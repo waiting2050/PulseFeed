@@ -419,9 +419,9 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
     }
   }
 
-  function openClip(clip) {
+  function openClip(clip, queue) {
     const from = isSelf ? '/me?tab=' + tab : `/users/${targetId}`
-    navigate(`/clip/${clip.clip_id}?from=${encodeURIComponent(from)}`)
+    navigate(`/clip/${clip.clip_id}?from=${encodeURIComponent(from)}`, { state: { queue, feedOwner } })
   }
 
   function openUser(userId) {

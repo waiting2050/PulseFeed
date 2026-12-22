@@ -9,24 +9,29 @@ import (
 )
 
 type CollectionReader interface {
-	CollectionIDs(context.Context, int64, string, string) ([]int64, error)
+	CollectionIDs(context.Context, int64, string, string, *domfeed.Cursor) ([]int64, *domfeed.Cursor, error)
 }
 
 func WithCollections(r CollectionReader) Option {
 	return func(s *Service) { s.collections = r }
 }
 
-func (s *Service) Collection(ctx context.Context, viewer int64, kind, q string) ([]*domfeed.FeedEntry, error) {
+func (s *Service) Collection(ctx context.Context, viewer int64, kind, q, token string) ([]*domfeed.FeedEntry, string, error) {
 	if s.collections == nil || viewer <= 0 {
-		return nil, errors.New("collection unavailable")
+		return nil, "", errors.New("collection unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	ids, err := s.collections.CollectionIDs(ctx, viewer, kind, q)
-	if err != nil {
-		return nil, err
+	cursor, legacy, err := s.decodeCursor(token)
+	if err != nil || legacy || (cursor != nil && (cursor.Collection != kind || cursor.ClipID <= 0 || cursor.PublishedAt.IsZero())) {
+		return nil, "", domfeed.ErrInvalidCursor
 	}
-	return s.Cards(ctx, viewer, ids)
+	ids, next, err := s.collections.CollectionIDs(ctx, viewer, kind, q, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	cards, err := s.Cards(ctx, viewer, ids)
+	return cards, s.encodeCursor(next), err
 }
 
 // Cards 只读取可见作品，并与 Feed 共用作者资料、关注和互动状态的组装逻辑。

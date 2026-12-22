@@ -75,9 +75,17 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
   async function uploadOnce(source, kind, signal) {
     if (assets.has(source)) return assets.get(source)
     setStage(kind === 'cover' ? 'cover' : 'uploading')
+    let baseline
+    function showProgress(progress) {
+      const now = performance.now()
+      if (!baseline || progress.loaded < baseline.loaded) baseline = { loaded: progress.loaded, now }
+      const elapsed = (now - baseline.now) / 1000
+      const rate = elapsed >= 0.25 ? (progress.loaded - baseline.loaded) / elapsed : 0
+      setUploadProgress({ ...progress, rate })
+    }
     const result = kind === 'cover'
       ? await api.uploadFile(source, kind, signal)
-      : await api.uploadVideo(source, { onProgress: setUploadProgress, signal })
+      : await api.uploadVideo(source, { onProgress: showProgress, signal })
     signal.throwIfAborted()
     assets.set(source, result)
     return result
@@ -295,7 +303,15 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
           {stage ? (
             <p className="pf-note" role="status" aria-live="polite">
               {stage === 'uploading' && uploadProgress
-                ? `正在上传素材… ${uploadProgress.percent}%（${uploadProgress.partsDone}/${uploadProgress.totalParts} 分片）`
+                ? <>
+                    <progress className="pf-upload-meter" value={uploadProgress.loaded} max={uploadProgress.total} aria-label="视频上传进度" />
+                    {uploadProgress.loaded === uploadProgress.total ? '分片已传完，正在合并…' : (
+                      <>
+                        已上传 {uploadProgress.percent}% · {uploadProgress.partsDone}/{uploadProgress.totalParts} 分片
+                        {uploadProgress.rate > 0 && <> · 平均 {formatFileSize(uploadProgress.rate)}/s · 约剩 {Math.ceil((uploadProgress.total - uploadProgress.loaded) / uploadProgress.rate)} 秒</>}
+                      </>
+                    )}
+                  </>
                 : STAGE_LABELS[stage]}
             </p>
           ) : null}

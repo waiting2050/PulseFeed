@@ -7,7 +7,8 @@ import (
 )
 
 var (
-	ErrKeyConflict = errors.New("该幂等键已用于其他评论")
+	ErrActionConflict = errors.New("互动请求正在处理、结果未确认或幂等键已被其他操作使用，请刷新状态")
+	ErrKeyConflict    = errors.New("该幂等键已用于其他评论")
 	// ErrInvalidActionType 表示行为类型不在 like|save 集合内。
 	ErrInvalidActionType = errors.New("invalid action type")
 	// ErrInvalidCommentContent 表示评论内容为空或超过长度上限。

@@ -208,6 +208,13 @@ func (s *Service) Unsave(ctx context.Context, userID, clipID int64, idempotencyK
 	return s.setAction(ctx, userID, clipID, dominteraction.ActionSave, false, idempotencyKey)
 }
 
+// Reserve the request before either path allocates a version. A replay must
+// never reach Redis, the worker, or notification side effects a second time.
+type actionReceipts interface {
+	BeginAction(context.Context, int64, dominteraction.ActionChange) (*dominteraction.ActionResult, error)
+	FinishAction(context.Context, dominteraction.ActionChange, *dominteraction.ActionResult) error
+}
+
 // setAction 是四类状态变更的公共入口；异步链路任一环节失败时回退仓储同步落库。
 //
 // 事务边界：仓储事务只负责 pf_actions 与 pf_clip_stats 这类必须一致的行；
@@ -228,6 +235,14 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 	change := dominteraction.ActionChange{
 		UserID: userID, ActionType: actionType, Active: active, IdempotencyKey: idempotencyKey,
 		Version: time.Now().UnixNano(), // Fallback when Redis cannot assign a version.
+	}
+	receipts, keyed := s.repo.(actionReceipts)
+	keyed = keyed && idempotencyKey != ""
+	if keyed {
+		previous, err := receipts.BeginAction(ctx, clipID, change)
+		if err != nil || previous != nil {
+			return previous, err
+		}
 	}
 	if s.stateCache != nil && s.publisher != nil {
 		result, err = s.tryAsyncAction(ctx, clipID, &change)
@@ -254,6 +269,13 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 	}
 	if err != nil {
 		return nil, err
+	}
+	if keyed {
+		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := receipts.FinishAction(finish, change, result); err != nil {
+			log.Printf("action receipt completion clip=%d: %v", clipID, err)
+		}
 	}
 	if !async {
 		// 同步链路此时事务已提交，热度在请求内记录；失败只计指标，不影响返回值。
