@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  　<a href="#quickstart"><strong>本地启动</strong></a>　·　<a href="#tour">界面预览</a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>　·　<a href="#engineering">技术问答</a>
+  　<a href="#quickstart"><strong>本地启动</strong></a>　·　<a href="#tour">界面预览</a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>　·　<a href="#engineering">技术问答</a>　·　<a href="docs/interaction-lab.md">实战课</a>
 </p>
 
 **PulseFeed** 是用 Go 和 React 实现的短视频平台。你可以发布作品、搜索标题、连续观看，在个人主页找回点赞、收藏和看过的视频。Gin API 负责请求，独立 Worker 负责分发、互动落库与标题向量生成。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
@@ -64,7 +64,9 @@ docker compose -f apps/docker-compose.yml start
 
 1. 在「发现」点作品标题，进入详情。选「沉浸」隐藏评论区，选「连播」在当前列表依次播放，倍速范围为 0.75× 到 2×。
 2. 点收藏，再点头像进入「收藏」。还可以通过「点赞」和「观看历史」找回近期作品。历史按作品去重，异步写入可能延迟几秒。
-3. 桌面侧栏或手机顶栏打开搜索，输入“星湖”。标题按连续文字匹配，搜索和个人记录各显示最近 50 条。收到评论或点赞后，可从消息直接进入作品。
+3. 桌面侧栏或手机顶栏打开搜索，输入“星湖”。标题按连续文字匹配，搜索页会高亮标题中的原文匹配。搜索、点赞、收藏和观看历史每页最多 50 条，点「加载更多作品」继续浏览。收到评论或点赞后，可从消息直接进入作品。
+4. 在收藏夹打开一条视频，点「下一条」或「连播」。播放顺序沿用打开时已加载的收藏列表。搜索和作者主页同理。
+5. 发布超过 16 MiB 的视频时，可查看已完成分片、平均传输速度和剩余时间估算。重新选择同一文件续传时，只统计本次新增的传输量。
 
 <p align="center">
   <a href="docs/screenshots/watch-390.jpg"><img width="38%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、沉浸、倍速和连播"></a>
@@ -137,6 +139,41 @@ flowchart TD
 
 </details>
 
+### 本轮改动与验证
+
+以下对照以本仓库的 `7f24a42` 为起点。点击提交可以查看改动和测试，项目上游见开头的 GCFeed 链接。
+
+| 场景 | 原先的行为 | 现在如何验证 |
+| --- | --- | --- |
+| [收藏连播与评论重试](https://github.com/waiting2050/PulseFeed/commit/0e71f60) | 下一条可能来自最新流，返回详情会生成新的评论键 | 收藏只有 A、C 时从 A 到 C。断开评论响应，后退重试仍用原键。 |
+| [取消后的延迟重试](https://github.com/waiting2050/PulseFeed/commit/a8741fa) | 旧的点赞请求重发可能分配更高版本 | 点赞 K1、取消 K2、重放 K1，核对最终状态、版本和计数。 |
+| [个人记录和搜索翻页](https://github.com/waiting2050/PulseFeed/commit/01dd1df) | 只能读取前 50 条 | 构造 51 条时间相同的记录，按作品 ID 破同分，核对两页顺序。 |
+
+<details>
+<summary><strong>为什么取消后重试旧请求不会重新点赞？</strong></summary>
+
+```mermaid
+sequenceDiagram
+  participant W as 浏览器
+  participant A as API
+  participant D as MySQL 回执
+  participant R as Redis 与投递链路
+  W->>A: 点赞 K1
+  A->>D: 按用户与 K1 占位
+  A->>R: 更新状态并投递
+  A->>D: 保存 K1 结果
+  W->>A: 取消 K2
+  A->>D: 为 K2 占位
+  A->>R: 更新为未点赞并投递
+  A->>D: 保存 K2 结果
+  W->>A: 重试 K1
+  A->>D: 命中已有回执
+  A-->>W: 返回 K1 当时的结果，跳过写入
+```
+
+图示为携带键的正常异步路径。重放响应描述原请求的结果，当前状态以重新读取为准。缺省键只保证连续写入相同状态不会重复计数。保留期限、冲突与故障窗口见[一致性说明](docs/architecture.md)。
+</details>
+
 ### 一条视频如何进入关注流
 
 启用消息队列后，作者发布视频时，API 将作品和待投递事件写入同一个 MySQL 事务。提交后即可返回，粉丝数量决定 Worker 接下来要写多少份索引。
@@ -177,7 +214,7 @@ flowchart TD
 | 基线 82e45b9 | 2,001.75 | 586.58 ms | 897.14 ms |
 | 复用上游连接、合并同页读取 | 2,956.58 | 349.90 ms | 732.05 ms |
 
-本轮吞吐提高约 48%，P99 降低约 18%，仍超过 700 ms。单机短测受预热和本机负载影响，不能据此估算线上容量。[查看分步对照、复测命令和稳定性测试方法](docs/feed-performance.md)
+这组历史短测使用基础响应校验，未逐条核对预期作品 ID。吞吐提高约 48%，P99 降低约 18%，仍超过 700 ms。单机短测受预热和本机负载影响，不能据此估算线上容量。[查看分步对照、复测命令和稳定性测试方法](docs/feed-performance.md)
 
 ### 一小时稳定性测试
 
@@ -382,6 +419,8 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 <a id="engineering"></a>
 
 ## 技术问答与源码
+
+[用 6 道练习复盘重试、播放顺序、联合游标和压测](docs/interaction-lab.md) · [固定数据集复测方法](docs/feed-performance.md)
 
 | 问题 | 设计与取舍 | 验证 |
 | --- | --- | --- |

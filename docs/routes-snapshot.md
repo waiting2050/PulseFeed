@@ -10,7 +10,8 @@
 - **可选**：携带合法 `Authorization: Bearer <token>` 时回显读者互动状态，不携带也能读取。
 - **登录**：必须携带 `Authorization: Bearer <token>`，缺失/失效返回 401。
 - **内部**：必须携带 `X-Internal-Token: <internal.token>`。
-- 前端写请求（非 GET/HEAD）统一携带 `Idempotency-Key`：发布要求非空，同 key 返回同一 clip；评论允许缺省，同 key 重放返回同一评论；点赞/收藏/关注由唯一行天然幂等。互动、关注、评论接口对去空白后超 128 字符的 key 返回 400。
+- 发布须提供 `Idempotency-Key`。评论可选，最多 64 个码点，同一用户原样重试返回同一条评论。
+- 点赞和收藏的键可选，去空白后最多 128 字节。带键时按用户和键查回执，同键换作品、动作、目标状态或结果未确认返回 409。重放得到首次成功的响应，最新状态请重读。无键时仅做状态幂等。关注按关系唯一行更新。
 - 错误响应同一信封：`{code, message, data}`，`code!=0` 且 HTTP 状态码对应语义（400 参数、401 未登录、403 非本人、404 不存在、409 冲突）。
 
 ## 2. HTTP 路由清单
@@ -36,7 +37,7 @@
 | 方法 | 路径 | 鉴权 | 请求要点 | 响应 data 要点 |
 |---|---|---|---|---|
 | GET | `/api/feed` | 可选 | `?scene=latest\|following\|for-you\|hot&cursor=&limit=` | `{items:[{clip_id,creator_id,title,video_url,cover_url,duration_ms,published_at,like_count,save_count,comment_count,play_count,liked,saved}], next_cursor, has_more}` |
-| GET | `/api/users/me/collection` | 登录 | `kind=likes\|saves\|history\|search`，搜索须带 `q` | 最多 50 条可见作品，结构同 Feed，单页 |
+| GET | `/api/users/me/collection` | 登录 | `kind=likes\|saves\|history\|search`，搜索须带 `q`，续页沿用条件并传 `cursor` | 每页最多 50 条，按 `has_more` 和 `next_cursor` 续读 |
 | POST | `/api/feed-search` | 可选 | `{scene, cursor, limit}` | 同上（与 GET 同义） |
 
 > `creator` 包含 `user_id, nickname, avatar_url, following`。搜索按标题子串匹配，关键词去空格后 1–128 字符，按发布倒序。点赞与收藏按操作时间倒序，观看历史仅统计 play 并按作品去重。列表依赖数据库，异步写入期间可能短暂延后。
