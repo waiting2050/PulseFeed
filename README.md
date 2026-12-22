@@ -128,9 +128,13 @@ node scripts/seed-demo.mjs
 
 ## 技术栈
 
-<p align="center">
-  <img src="https://skillicons.dev/icons?i=go,gin,mysql,redis,rabbitmq,docker,react,ts,vite,prometheus,grafana&perline=6" alt="Go, Gin, MySQL, Redis, RabbitMQ, Docker, React, TypeScript, Vite, Prometheus and Grafana">
-</p>
+**后端**　Go · Gin · GORM
+
+**数据与消息**　MySQL · Redis · RabbitMQ
+
+**前端与交付**　React · TypeScript · Docker Compose · GitHub Actions
+
+**可观测性**　Prometheus · Grafana
 
 ## 项目文档
 
