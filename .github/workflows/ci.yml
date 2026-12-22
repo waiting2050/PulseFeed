@@ -111,15 +111,24 @@ jobs:
       - name: build
         run: npm run build
 
+      - name: Install browser test dependencies
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        timeout-minutes: 4
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 update -qq
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 install -y -qq fonts-noto-cjk
+          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
+          echo "NODE_PATH=$RUNNER_TEMP/browser/node_modules" >> "$GITHUB_ENV"
+
       - name: Check discovery on desktop and touch screens
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-cjk
-          npm install --prefix "$RUNNER_TEMP/browser" --no-audit --no-fund --ignore-scripts playwright-core@1.56.1
-          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
-          node e2e/discover.cjs
-          node e2e/media.cjs
+        timeout-minutes: 4
+        run: node e2e/discover.cjs
+
+      - name: Check playback on normal and constrained connections
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        timeout-minutes: 3
+        run: node e2e/media.cjs
 
       - uses: actions/upload-artifact@v4
         if: always()

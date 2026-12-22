@@ -183,14 +183,18 @@ async function check(browser, width) {
     await page.click('[data-tab=publish]')
     assert.equal(await page.inputValue('#pf-publish-title-input'), '山谷日出')
     await page.locator('#pf-publish-file').setInputFiles(resolve('../../scripts/demo/dawn.mp4'))
-    const sending = page.waitForRequest('**/api/clips')
-    await submit.click()
-    await sending
-    await page.click('[data-tab=feed]')
-    await page.click('[data-tab=publish]')
-    const lateResponse = page.waitForResponse('**/api/clips')
-    releaseCreate()
-    await (await lateResponse).finished()
+    try {
+      await Promise.all([page.waitForRequest('**/api/clips'), submit.click()])
+      await page.click('[data-tab=feed]')
+      await page.click('[data-tab=publish]')
+      // Bound both response headers and body by the page timeout.
+      const lateResponse = page.waitForResponse(async response =>
+        response.url().endsWith('/api/clips') && (await response.json()).data.clip_id === 95)
+      releaseCreate()
+      await lateResponse
+    } finally {
+      releaseCreate()
+    }
     await submit.click()
     await page.getByText('作品发布成功').waitFor()
     assert.equal(uploads, 4)
