@@ -28,6 +28,11 @@ func TestCollectionBoundary(t *testing.T) {
 		title := fmt.Sprintf("%s-%d", prefix, i)
 		id := seedClip(t, viewer, title, stamp, 1)
 		ids = append(ids, id)
+		future := stamp.Add(time.Hour)
+		filtered, _, err := repo.CollectionIDs(context.Background(), viewer, "search", prefix, &future, nil)
+		if err != nil || len(filtered) != 0 {
+			t.Fatal(filtered, err)
+		}
 		for _, kind := range []string{"LIKE", "SAVE"} {
 			if err := testDB.Create(&action.ActionModel{ClipID: id, UserID: viewer, ActionType: kind, Status: 1, UpdatedAt: stamp}).Error; err != nil {
 				t.Fatal(err)
@@ -38,11 +43,11 @@ func TestCollectionBoundary(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"search", "likes", "saves", "history"} {
-		first, cur, err := repo.CollectionIDs(context.Background(), viewer, kind, prefix, nil)
+		first, cur, err := repo.CollectionIDs(context.Background(), viewer, kind, prefix, nil, nil)
 		if err != nil || len(first) != 50 || cur == nil {
 			t.Fatal(kind, len(first), cur, err)
 		}
-		last, end, err := repo.CollectionIDs(context.Background(), viewer, kind, prefix, cur)
+		last, end, err := repo.CollectionIDs(context.Background(), viewer, kind, prefix, nil, cur)
 		if err != nil || len(last) != 1 || end != nil {
 			t.Fatal(kind, len(last), end, err)
 		}

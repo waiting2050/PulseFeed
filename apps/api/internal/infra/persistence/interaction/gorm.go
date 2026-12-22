@@ -78,6 +78,9 @@ func (r *Repository) SetAction(ctx context.Context, clipID int64, change dominte
 		if err != nil {
 			return err
 		}
+		if err := markCommitted(tx, clipID, []dominteraction.ActionChange{change}); err != nil {
+			return err
+		}
 		if change.RepairCache {
 			if err := tx.Model(&ActionModel{}).Where("user_id=? AND clip_id=? AND action_type=?", change.UserID, clipID, change.ActionType).UpdateColumn("repair_cache", true).Error; err != nil {
 				return err
@@ -171,6 +174,9 @@ func (r *Repository) ApplyBatch(ctx context.Context, clipID int64, changes []dom
 			}
 		}
 
+		if err := markCommitted(tx, clipID, changes); err != nil {
+			return err
+		}
 		if len(deltas) == 0 {
 			return nil
 		}
