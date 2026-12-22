@@ -83,7 +83,3 @@ node scripts/seed-demo.mjs --check
 - [完整环境配置](docs/local-setup.md)
 - [项目工程手册](docs/project-guide.md)
 - [CI 工作流](.github/workflows/ci.yml)
-
-## 项目来源
-
-本项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed/tree/2e08ea17568e20877071080781e1b044552aee92)。PulseFeed 在互动回执、跨页连播、分发链路和性能验证等方面继续实现与验证，具体差异见[源码对照说明](docs/project-guide.md#changes)。
