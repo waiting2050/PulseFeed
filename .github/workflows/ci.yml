@@ -166,6 +166,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  docker-images:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    name: Docker Compose image build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Compose configuration
+        run: docker compose -f apps/docker-compose.yml config --quiet
+
+      - name: Build API, Worker and Web images from a clean runner
+        run: docker compose -f apps/docker-compose.yml build api worker web
+
   integration:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     name: MySQL / Redis / RabbitMQ + race
