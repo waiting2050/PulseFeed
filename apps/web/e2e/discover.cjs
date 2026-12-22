@@ -136,6 +136,8 @@ async function check(browser, width) {
   await page.waitForURL('**/feed?scene=following')
   assert.equal(await page.locator('.pf-sheet').count(), 0)
   if (width === 390 || width === 1440) {
+    let releaseCreate
+    const heldCreate = new Promise(resolve => { releaseCreate = resolve })
     const submissions = []
     let uploads = 0
     await page.route('**/api/uploads', async route => {
@@ -152,6 +154,7 @@ async function check(browser, width) {
       const req = route.request()
       submissions.push([req.headers()['idempotency-key'], req.postDataJSON()])
       if (submissions.length === 1) return route.fulfill({ status: 503, json: { code: 503, message: '创建失败' } })
+      if (submissions.length === 2) await heldCreate
       return route.fulfill({ json: { code: 0, data: { clip_id: 95 } } })
     })
     await page.goto('http://127.0.0.1:15173/publish')
@@ -180,10 +183,19 @@ async function check(browser, width) {
     await page.click('[data-tab=publish]')
     assert.equal(await page.inputValue('#pf-publish-title-input'), '山谷日出')
     await page.locator('#pf-publish-file').setInputFiles(resolve('../../scripts/demo/dawn.mp4'))
+    const sending = page.waitForRequest('**/api/clips')
+    await submit.click()
+    await sending
+    await page.click('[data-tab=feed]')
+    await page.click('[data-tab=publish]')
+    const lateResponse = page.waitForResponse('**/api/clips')
+    releaseCreate()
+    await (await lateResponse).finished()
     await submit.click()
     await page.getByText('作品发布成功').waitFor()
     assert.equal(uploads, 4)
-    assert.equal(submissions.length, 2)
+    assert.equal(submissions.length, 3)
+    assert.deepEqual(submissions[1], submissions[2])
     assert.ok(submissions[0][0])
     assert.equal(submissions[0][1].video_url, '/clip.mp4')
     assert.equal(submissions[0][1].cover_url, '/cover.jpg')

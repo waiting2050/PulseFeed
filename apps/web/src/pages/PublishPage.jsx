@@ -220,12 +220,14 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
         durationMs,
         idempotencyKey: intent.key,
       })
+      // A replacement page may already be using this draft. A late response
+      // from the old page must not erase its retry key or local edits.
+      if (signal.aborted) return
       if (session.pending === intent) {
         session.pending = null
         const latest = recall(draftKey)
         if (latest?.file === file && latest.cover === cover && latest.title === title && latest.description === description) remember(draftKey, null)
       }
-      if (signal.aborted) return
       setTitle('')
       setDescription('')
       setFile(null)
