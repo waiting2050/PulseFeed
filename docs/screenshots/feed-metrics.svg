@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 213" font-family="system-ui,sans-serif" fill="#fff">
+<title>1000 并发匿名读取，经 Nginx 比较吞吐和尾延迟</title>
+<rect width="960" height="213" rx="20" fill="#131824"/>
+<path stroke="#333b51" d="M480 35v132"/>
+<g transform="translate(35 0)">
+<text y="55" font-weight="700" font-size="23">每秒请求数</text>
+<text x="412" y="55" text-anchor="end" fill="#66e2ce" font-size="23">+47.7%</text>
+<text x="0" y="103" fill="#bec8dd" font-size="17">基线</text>
+<rect x="75" y="86" rx="6" width="160.14000000000001" height="20" fill="#7788ac"/>
+<text x="412" y="103" text-anchor="end" font-size="19">2001.75</text><text x="0" y="156" fill="#bec8dd" font-size="17">优化后</text>
+<rect x="75" y="139" rx="6" width="236.5264" height="20" fill="#52dcca"/>
+<text x="412" y="156" text-anchor="end" font-size="19">2956.58</text></g>
+<g transform="translate(510 0)">
+<text y="55" font-weight="700" font-size="23">P99 延迟 · ms</text>
+<text x="412" y="55" text-anchor="end" fill="#66e2ce" font-size="23">−18.4%</text>
+<text x="0" y="103" fill="#bec8dd" font-size="17">基线</text>
+<rect x="75" y="86" rx="6" width="239.2373333333333" height="20" fill="#7788ac"/>
+<text x="412" y="103" text-anchor="end" font-size="19">897.14</text><text x="0" y="156" fill="#bec8dd" font-size="17">优化后</text>
+<rect x="75" y="139" rx="6" width="195.2133333333333" height="20" fill="#52dcca"/>
+<text x="412" y="156" text-anchor="end" font-size="19">732.05</text></g>
+<text x="35" y="192" font-size="15" fill="#aab7d0">Windows · Docker · Nginx · 10 秒 · 匿名列表请求 · 每页 20 条</text>
+</svg>
