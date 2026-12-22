@@ -11,7 +11,7 @@ async function test(browser, width, height) {
   page.on('pageerror', e => errors.push(e.message))
   page.on('request', r => { if (!r.url().startsWith('file:')) errors.push(r.url()) })
   await page.goto(url)
-  await page.waitForFunction(() => document.querySelector('video').readyState >= 1)
+  await page.waitForFunction(() => document.querySelector('video').readyState >= 3 && [...document.images].every(image => image.naturalWidth))
   assert.equal(await page.locator('#list button').count(), 3)
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
   if (process.env.SHOTS) await page.screenshot({path:resolve(process.env.SHOTS, 'offline-' + width + '.jpg'),fullPage:true})
