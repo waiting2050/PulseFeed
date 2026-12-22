@@ -112,6 +112,7 @@ jobs:
         run: npm run build
 
       - name: Check discovery on desktop and touch screens
+        id: browser
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: |
           sudo apt-get update -qq
@@ -121,6 +122,23 @@ jobs:
           node e2e/discover.cjs
           node e2e/media.cjs
           SHOTS=previews node e2e/offline.cjs
+          node e2e/site.cjs
+
+      - name: Package verified static site
+        if: steps.browser.outputs.site != ''
+        id: tour
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsefeed-site
+          path: ${{ steps.browser.outputs.site }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Link the preview archive
+        if: steps.tour.outputs.artifact-url != ''
+        env:
+          TOUR_URL: ${{ steps.tour.outputs.artifact-url }}
+        run: echo "[下载 PulseFeed 静态站点]($TOUR_URL) · 解压后打开 index.html · 模拟数据，未部署" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -7,6 +7,8 @@
 
 **免安装体验**　下载仓库 ZIP 并解压，双击 [scripts/demo/index.html](scripts/demo/index.html)。播放原创短片、搜索「山」、收藏后切换到「我的收藏」。这是独立离线原型，接口和互动数据均为模拟，无需登录，刷新即重置。 可用 `index.html#moon` 直达星湖。若自行静态托管，仅需原样复制 `scripts/demo/` 下的 HTML、JPG 和 MP4，保持同目录并支持 MP4 分段请求。
 
+[下载静态站点构建产物](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml) · 登录 GitHub 后打开本 PR 或合入后的 main 成功运行摘要，点击 `pulsefeed-site`（保留 14 天）。解压后直接打开 `index.html`。产物只含页面与六个媒体文件。CI 用临时 HTTP 服务验证 `/PulseFeed/#moon` 和触屏播放，不自动发布 Pages。
+
 **PulseFeed** 是用 Go 和 React 实现的短视频平台。你可以发布作品、搜索标题、连续观看，在个人主页找回点赞、收藏和看过的视频。Gin API 负责请求，独立 Worker 负责分发、互动落库与标题向量生成。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
 
 | 发布后进程退出 | 百万粉丝作者发视频 | 最新流首页缓存失效 |
