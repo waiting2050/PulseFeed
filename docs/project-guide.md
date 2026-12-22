@@ -338,18 +338,6 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 - [前端设计记录](frontend-redesign.md)
 - [完整工程参考](engineering-reference.md)
 
-<a id="changes"></a>
-
-## 项目来源与实现差异
-
-参考 [GCFeed 的 2e08ea1 版本](https://github.com/LeoninCS/GCFeed/tree/2e08ea17568e20877071080781e1b044552aee92)。该版本已有 Go API、Worker、React、Redis 互动计数和 RabbitMQ。下表列出能从两边源码直接验证的差异。
-
-| 场景 | 参考版本 | PulseFeed 的改动与证据 |
-| --- | --- | --- |
-| 取消后重放旧点赞 | [Redis 互动状态](https://github.com/LeoninCS/GCFeed/blob/2e08ea17568e20877071080781e1b044552aee92/apps/api/internal/infra/cache/feed_cache.go#L436-L490)比较当前记录中的请求键 | [按用户和键保存 MySQL 回执](../apps/api/internal/infra/persistence/interaction/receipt.go)，[测试旧请求重放与响应丢失](../apps/api/test/integration/action_count_integration_test.go) |
-| 从收藏或搜索连续播放 | [Web 入口](https://github.com/LeoninCS/GCFeed/blob/2e08ea17568e20877071080781e1b044552aee92/apps/web/src/App.jsx)集中管理页面交互 | [列表来源与翻页](../apps/web/src/lib/library.js)按账号和浏览记录隔离。[Chrome 回归](../apps/web/e2e/discover.cjs)验证跨页去重、返回和发布重试。 |
-| 性能验证 | [k6 与 Grafana](https://github.com/LeoninCS/GCFeed/blob/2e08ea17568e20877071080781e1b044552aee92/docs/performance-testing.md) | [固定样本校验](../scripts/bench-feed.mjs)检查 ID 数量及顺序。[长期采样](../scripts/soak-feed.mjs)记录延迟、内存和数据库等待。 |
-
 ## 已知限制与后续方向
 
 - 性能数据来自本地测试，尚未验证生产环境下的容量和高可用性。
