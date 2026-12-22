@@ -9,7 +9,9 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	dom "pulsefeed/internal/domain/interaction"
 	"testing"
 	"time"
 
@@ -109,7 +111,7 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 		ch := make(chan error, 16)
 		for i := 0; i < 16; i++ {
 			go func() {
-				r, e := service.Like(ctx, 9211, clipID, uniqueKey("restore"))
+				r, e := service.Like(ctx, 9211, clipID, uniqueKey(fmt.Sprintf("restore-%d-%d", round, i)))
 				if e == nil && r.LikeCount != 102 {
 					e = fmt.Errorf("count=%d", r.LikeCount)
 				}
@@ -132,14 +134,14 @@ func TestActionCountSeedsFromDBStats(t *testing.T) {
 	}
 	// Repeat with an independent SAVE watermark and a cold state cache.
 	key = fmt.Sprintf("pf:v1:action:state:%d:9211:SAVE", clipID)
-	for _, active := range []bool{true, true, false, false, true} {
+	for step, active := range []bool{true, true, false, false, true} {
 		op := service.Save
 		want := int64(1)
 		if !active {
 			op = service.Unsave
 			want = 0
 		}
-		out, e := op(ctx, 9211, clipID, uniqueKey("save-restore"))
+		out, e := op(ctx, 9211, clipID, uniqueKey(fmt.Sprintf("save-restore-%d", step)))
 		if e != nil || out.SaveCount != want {
 			t.Fatalf("save active=%v: %+v %v", active, out, e)
 		}
@@ -191,5 +193,51 @@ func TestFallbackRepairAfterRedisClientFailure(t *testing.T) {
 	result, err := normal.Like(ctx, 2, id, "third")
 	if err != nil || result.LikeCount != 1 {
 		t.Fatalf("after recovery %+v err=%v", result, err)
+	}
+}
+
+func TestDelayedActionReplay(t *testing.T) {
+	ctx := context.Background()
+	client, _ := scopedRedis(t)
+	repo := infraaction.New(testDB)
+	cache := infracache.NewFeedCache(client, infracache.WithActionStatsReader(infrafeed.New(testDB)), infracache.WithActionReader(repo))
+	for i, svc := range []*appaction.Service{appaction.New(repo), appaction.New(repo, appaction.WithAsyncActionPipeline(cache, syncActionPublisher{worker: appaction.NewActionWorker(repo)}))} {
+		prefix := fmt.Sprintf("delayed-%d", i)
+		id := seedClip(t, 9221, prefix, time.Now(), 1)
+		defer testDB.Delete(&infraclip.ClipModel{}, "id=?", id)
+		defer testDB.Delete(&infraclip.ClipStatsModel{}, "clip_id=?", id)
+		defer testDB.Delete(&infraaction.ActionModel{}, "clip_id=?", id)
+		if err := testDB.Create(&infraclip.ClipStatsModel{ClipID: id}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []dom.ActionType{dom.ActionLike, dom.ActionSave} {
+			on, off := svc.Like, svc.Unlike
+			if kind == dom.ActionSave {
+				on, off = svc.Save, svc.Unsave
+			}
+			key := uniqueKey(prefix + string(kind))
+			if _, err := on(ctx, 9222, id, key); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := off(ctx, 9222, id, key+"-off"); err != nil {
+				t.Fatal(err)
+			}
+			_, version, err := repo.LoadAction(ctx, 9222, id, kind)
+			if err != nil || version == 0 {
+				t.Fatal(version, err)
+			}
+			replay, err := on(ctx, 9222, id, key)
+			if err != nil || replay.Changed || !replay.Active {
+				t.Fatal(replay, err)
+			}
+			if _, err := off(ctx, 9222, id, key); !errors.Is(err, dom.ErrActionConflict) {
+				t.Fatal(err)
+			}
+			active, after, err := repo.LoadAction(ctx, 9222, id, kind)
+			likes, saves := readClipStats(t, id)
+			if err != nil || active || after != version || likes != 0 || saves != 0 {
+				t.Fatal(kind, active, after, version, likes, saves, err)
+			}
+		}
 	}
 }
