@@ -14,7 +14,7 @@ if (process.argv.length === 3 && process.argv[2] === '--help') {
 const options = { port: process.env.API_PORT ?? '8090', stages: '30:5,60:10' }
 const seen = new Set()
 for (const arg of process.argv.slice(2)) {
-  const match = /^--(port|stages|concurrency|expect-ids)=(.+)$/.exec(arg)
+  const match = /^--(port|metrics-port|stages|concurrency|expect-ids)=(.+)$/.exec(arg)
   if (!match || seen.has(match[1])) {
     console.error(usage)
     process.exit(2)
@@ -31,6 +31,7 @@ if (expected && (expected.length > 20 || new Set(expected).size !== expected.len
 }
 
 const port = Number(options.port)
+const metricsPort = Number(options['metrics-port'] ?? options.port)
 const closed = seen.has('concurrency')
 const stages = (options.concurrency ?? options.stages).split(',').map(stage => {
   const m = /^(\d+):(\d+)$/.exec(stage)
@@ -53,7 +54,7 @@ const maxInflight = closed ? Math.max(...stages.map(s => s.clients)) : 16
 const agent = new http.Agent({ keepAlive: true, maxSockets: maxInflight })
 const round = n => Math.round(n * 100) / 100
 
-function request(pathname) {
+function request(pathname, requestPort = port) {
   return new Promise(resolve => {
     const started = performance.now()
     let timeout
@@ -61,7 +62,7 @@ function request(pathname) {
       clearTimeout(timeout)
       resolve({ ...result, ms: performance.now() - started })
     }
-    const req = http.get({ hostname, port, path: pathname, agent }, res => {
+    const req = http.get({ hostname, port: requestPort, path: pathname, agent }, res => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', chunk => {
@@ -137,7 +138,7 @@ function histogramQuantileMs(before, after, quantile) {
 }
 
 async function metrics() {
-  const { status, body } = await request('/metrics')
+  const { status, body } = await request('/metrics', metricsPort)
   if (status !== 200) return null
   const counters = {}
   for (const line of body.split('\n')) {
@@ -241,7 +242,7 @@ try {
     if (runs.length < stages.length) await sleep(2000)
   }
   console.log(JSON.stringify({
-    origin, path, expectedIds: expected, node: process.version, platform: process.platform, warmupRequests: 10,
+    origin, metricsOrigin: `http://${hostname}:${metricsPort}`, path, expectedIds: expected, node: process.version, platform: process.platform, warmupRequests: 10,
     notes: 'Repeated first-page reads; percentiles include successful HTTP requests only. Prometheus counters can include other traffic.',
     runs,
   }, null, 2))
