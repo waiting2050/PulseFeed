@@ -167,7 +167,9 @@
 .pf-library button[aria-pressed=true] { color: white; font-weight: 700; border-color: var(--brand); }
 .pf-results-head { justify-content: space-between; color: var(--text-3); font-size: 14px; }
 .pf-results-head button { min-height: 44px; display: inline-flex; align-items: center; gap: 6px; padding: 8px; }
-.pf-find { padding: 6px 6px 6px 16px; margin: 20px 0; max-width: 700px; gap: 12px; border-radius: 18px; background: var(--surface-1); border: 1px solid var(--line-strong); }
+.pf-find { padding: 6px 6px 6px 16px; max-width: 700px; gap: 12px; border-radius: 18px; background: var(--surface-1); border: 1px solid var(--line-strong); }
+.pf-search-page .pf-page-title, .pf-search-hint { margin: 0; }
+.pf-search-hint { color: var(--text-3); font-size: 14px; line-height: 1.6; }
 .pf-find:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 3px var(--cyan-soft); }
 .pf-find input { min-width: 0; flex: 1; font: inherit; color: white; background: transparent; outline: none; border: 0; }
 .pf-find button { min-height: 40px; padding: 0 22px; border-radius: 13px; }
@@ -198,12 +200,19 @@
   .pf-player-time { display: none; }
 }
 
-.pf-profile-page:has(.pf-library) { gap: 14px; }
-.pf-library + .pf-profile-clips { gap: 10px; }
+.pf-profile-page:has(.pf-library), .pf-profile-page.pf-search-page { gap: 14px; }
+.pf-library + .pf-profile-clips, .pf-search-page .pf-profile-clips { gap: 10px; }
 .pf-profile-clip .pf-collection-byline { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 13px; }
 .pf-profile-clip .pf-collection-byline > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 600px) {
   .pf-library { justify-content: space-between; }
+  .pf-search-page .pf-page-title { font-size: 22px; }
+  .pf-find input { font-size: 16px; }
+  .pf-find button { padding-inline: 16px; }
+  .pf-search-options button, .pf-results-head button { min-height: 40px; }
+  .pf-player-sheet .pf-player-btn { width: clamp(36px, 10vw, 44px); height: 44px; }
+  .pf-player-sheet .pf-speed, .pf-player-sheet .pf-player-seek { height: 40px; }
+  .pf-player-sheet .pf-seek-preview { bottom: 60px; }
   .pf-library + .pf-profile-clips .pf-profile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
   .pf-library + .pf-profile-clips .pf-profile-clip-title { font-size: 14px; }
   .pf-library + .pf-profile-clips .pf-collection-byline { font-size: 12px; }
@@ -212,3 +221,47 @@
 .pf-collection-more { display: block; margin: 24px auto; }
 .pf-profile-clip-title mark { background: transparent; color: var(--brand); }
 .pf-upload-meter { display: block; width: 100%; height: 8px; margin: 8px 0; accent-color: var(--brand); }
+
+.pf-draft-note, .pf-search-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pf-draft-note { justify-content: space-between; color: var(--text-3); font-size: 13px; }
+.pf-draft-note button { color: var(--cyan); background: transparent; border: 0; cursor: pointer; }
+.pf-search-options button {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--text-2);
+  border-radius: 22px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pf-search-options button:hover { color: var(--text-1); border-color: var(--line-strong); }
+.pf-search-options [aria-pressed=true] { color: var(--cyan); background: #143636; }
+.pf-capture { width: 100%; }
+.pf-shortcuts { font-size: 12px; color: var(--text-3); }
+.pf-seek-preview, .pf-pip-warning {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 44px;
+  background: #101116f5;
+  color: white;
+  text-align: center;
+  border: 1px solid #ffffff45;
+  box-shadow: var(--shadow-md);
+  padding: 4px 8px;
+  border-radius: 9px;
+  font-size: 12px;
+  z-index: 5;
+}
+.pf-seek-preview { pointer-events: none; padding: 3px; }
+.pf-seek-preview video:not([hidden]) { display: block; width: 136px; height: 78px; object-fit: contain; margin-bottom: 3px; }
+@media (max-width: 900px), (pointer: coarse) { .pf-shortcuts { display: none; } }
+@media (max-width: 390px) { .pf-search-options button { padding-inline: 11px; } }

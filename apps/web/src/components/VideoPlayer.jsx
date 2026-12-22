@@ -47,6 +47,25 @@ function initialSession() {
   }
 }
 
+// A second decoder is created only while hovering the detail timeline.
+// Never seek the playing element or load a preview on a constrained network.
+function SeekPreview({ src, point }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const preview = ref.current
+      if (preview) preview.currentTime = point.time
+    }, 100)
+    return () => clearTimeout(timer)
+  }, [point.time])
+  return (
+    <span className="pf-seek-preview" aria-hidden="true" style={{ left: point.left }}>
+      {!conserveData() && <video ref={ref} src={src} muted playsInline preload="metadata" onError={e => { e.currentTarget.hidden = true }} />}
+      <span>{formatClock(point.time)}</span>
+    </span>
+  )
+}
+
 export default function VideoPlayer({
   clipId,
   feedOwner,
@@ -73,6 +92,32 @@ export default function VideoPlayer({
   const [duration, setDuration] = useState(0)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [buffering, setBuffering] = useState(false)
+  const [point, setPoint] = useState(null)
+  const [floating, setFloating] = useState(false)
+  const [pipError, setPipError] = useState(false)
+  const pipAvailable = variant === 'sheet' && document.pictureInPictureEnabled &&
+    typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function'
+  useEffect(() => {
+    const video = videoRef.current
+    if (!pipAvailable || !video) return
+    const update = () => setFloating(document.pictureInPictureElement === video)
+    video.addEventListener('enterpictureinpicture', update)
+    video.addEventListener('leavepictureinpicture', update)
+    return () => {
+      video.removeEventListener('enterpictureinpicture', update)
+      video.removeEventListener('leavepictureinpicture', update)
+      if (document.pictureInPictureElement === video) document.exitPictureInPicture().catch(() => {})
+    }
+  }, [pipAvailable])
+  async function togglePip() {
+    setPipError(false)
+    try {
+      if (floating) await document.exitPictureInPicture()
+      else await videoRef.current.requestPictureInPicture()
+    } catch {
+      setPipError(true)
+    }
+  }
   const [failed, setFailed] = useState(false)
 
   const ensureSession = useCallback(() => {
@@ -328,6 +373,7 @@ export default function VideoPlayer({
         </span>
       ) : null}
 
+      {pipError && <button type="button" className="pf-pip-warning" onClick={() => setPipError(false)}>画中画暂不可用 ×</button>}
       <div className="pf-player-bar">
         <button type="button" className="pf-player-btn" onClick={togglePlay} aria-label={playing ? '暂停' : '播放'}>
           <Icon name={playing ? 'pause' : 'play'} size={18} />
@@ -354,6 +400,14 @@ export default function VideoPlayer({
           max={hasDuration ? duration : 0}
           step={0.1}
           value={hasDuration ? Math.min(current, duration) : 0}
+          onPointerMove={event => {
+            if (variant !== 'sheet' || event.pointerType !== 'mouse' || !hasDuration) return
+            const input = event.currentTarget
+            const ratio = Math.min(1, Math.max(0, (event.clientX - input.getBoundingClientRect().left) / input.offsetWidth))
+            const left = Math.max(78, Math.min(input.offsetParent.clientWidth - 78, input.offsetLeft + ratio * input.offsetWidth))
+            setPoint({ left, time: ratio * duration })
+          }}
+          onPointerLeave={() => setPoint(null)}
           onChange={handleSeek}
           disabled={!hasDuration}
           aria-label="播放进度"
@@ -371,6 +425,16 @@ export default function VideoPlayer({
         >
           <Icon name={muted ? 'volumeOff' : 'volume'} size={18} />
         </button>
+        {point && <SeekPreview src={src} point={point} />}
+        {pipAvailable && (
+          <button type="button" className="pf-player-btn" aria-label={floating ? '退出画中画' : '画中画'}
+            title="画中画" aria-pressed={floating} disabled={!hasDuration} onClick={togglePip}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none">
+              <rect x="2" y="4" width="20" height="16" rx="2" stroke="currentColor" strokeWidth="2" />
+              <rect x="11" y="11" width="8" height="6" rx="1" fill="currentColor" />
+            </svg>
+          </button>
+        )}
         <button
           type="button"
           className="pf-player-btn"

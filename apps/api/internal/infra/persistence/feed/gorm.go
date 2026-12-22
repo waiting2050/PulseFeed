@@ -496,7 +496,7 @@ func (r *Repository) FollowingPageMatches(ctx context.Context, viewer int64, c *
 
 // Use the last visible timestamp and clip ID as a strict boundary, even
 // when several actions fall into the same millisecond.
-func (r *Repository) CollectionIDs(ctx context.Context, viewer int64, kind, q string, cursor *domfeed.Cursor) ([]int64, *domfeed.Cursor, error) {
+func (r *Repository) CollectionIDs(ctx context.Context, viewer int64, kind, q string, since *time.Time, cursor *domfeed.Cursor) ([]int64, *domfeed.Cursor, error) {
 	const size = 50
 	query := r.db.WithContext(ctx).Table("pf_clips AS c").Where("c.status = ?", domclip.StatusPublished)
 	var stamp string
@@ -513,6 +513,9 @@ func (r *Repository) CollectionIDs(ctx context.Context, viewer int64, kind, q st
 		stamp = "MAX(e.created_at)"
 	case "search":
 		query = query.Where("LOCATE(?, c.title)>0", q)
+		if since != nil {
+			query = query.Where("c.published_at >= ?", *since)
+		}
 		stamp = "c.published_at"
 	default:
 		return nil, nil, fmt.Errorf("unknown collection")

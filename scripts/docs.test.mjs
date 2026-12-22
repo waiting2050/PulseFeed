@@ -20,6 +20,17 @@ test('README links to local files and explicit navigation anchors resolve', () =
   assert.deepEqual(missing, [])
 })
 
+test('course and setup links resolve relative to each guide', () => {
+  for (const name of ['docs/local-setup.md', 'docs/interaction-lab.md']) {
+    const file = new URL(name, root)
+    const content = read(name)
+    for (const [, link] of content.matchAll(/\]\(([^)]+)\)/g)) {
+      if (link.startsWith('#')) assert.ok(content.includes('id="' + link.slice(1) + '"'), link)
+      else if (!/^[a-z]+:/i.test(link)) assert.ok(existsSync(new URL(link, file)), link)
+    }
+  }
+})
+
 test('documented API and internal methods match the registered Gin routes', () => {
   const source = read('apps/api/internal/interfaces/http/router/router.go')
   const prefixes = new Map([['engine', '']])

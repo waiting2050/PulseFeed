@@ -5,17 +5,13 @@
   　<a href="#quickstart"><strong>本地启动</strong></a>　·　<a href="#tour">界面预览</a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>　·　<a href="#engineering">技术问答</a>　·　<a href="docs/interaction-lab.md">实战课</a>
 </p>
 
-**免安装体验**　下载仓库 ZIP 并解压，双击 [scripts/demo/index.html](scripts/demo/index.html)。播放原创短片、搜索「山」、收藏后切换到「我的收藏」。这是独立离线原型，接口和互动数据均为模拟，无需登录，刷新即重置。 可用 `index.html#moon` 直达星湖。若自行静态托管，仅需原样复制 `scripts/demo/` 下的 HTML、JPG 和 MP4，保持同目录并支持 MP4 分段请求。
+**PulseFeed** 是用 Go 和 React 构建的短视频平台。导入三条短片，就能从关注流一路试到搜索、收藏和连播。[看 10 秒演示](docs/screenshots/tour.gif)
 
-[下载静态站点构建产物](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml) · 登录 GitHub 后打开本 PR 或合入后的 main 成功运行摘要，点击 `pulsefeed-site`（保留 14 天）。解压后直接打开 `index.html`。产物只含页面与六个媒体文件。CI 用临时 HTTP 服务验证 `/PulseFeed/#moon` 和触屏播放，不自动发布 Pages。
+**免安装体验**　解压仓库 ZIP，打开 [scripts/demo/index.html](scripts/demo/index.html)，搜索「山」并收藏一条短片。离线版使用模拟数据，刷新后重置。也可在 [CI](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml) 的成功运行摘要中下载独立演示包 `pulsefeed-site`（保留 14 天）。
 
-**PulseFeed** 是用 Go 和 React 实现的短视频平台。你可以发布作品、搜索标题、连续观看，在个人主页找回点赞、收藏和看过的视频。Gin API 负责请求，独立 Worker 负责分发、互动落库与标题向量生成。项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed)。
-
-| 发布后进程退出 | 百万粉丝作者发视频 | 最新流首页缓存失效 |
-| :--- | :--- | :--- |
-| [事务 Outbox](#design) 保留待投递事件，Relay 继续发送 | [推拉结合](#design) 在 1 万粉丝处切换分发路径 | [同页并发回源](docs/latest-evidence.md) 实测 640 次请求只触发 10 次列表查询¹ |
-
-¹ 本地 Latest 首页冷缓存实验，10 批 × 64 并发，每批使用独立缓存键。统计范围为列表查询，详见[测试条件](#verify)。
+- **发布可靠性**　作品和待投递事件在同一个 MySQL 事务中写入。进程中途退出后，Relay 可以继续投递。[查看故障恢复流程](#recovery)
+- **关注流分发**　粉丝数达到 1 万后，改为写入作者发件箱，读关注流时再与粉丝收件箱合并。[对照 GCFeed 的实现](#changes)
+- **热点请求合并**　本机最新流首页冷缓存实验中，10 批 × 64 个并发请求共触发 **10 次列表查询**。每批使用独立缓存键。[查看实验条件与 SQL](docs/latest-evidence.md)
 
 <a id="quickstart"></a>
 
@@ -31,7 +27,7 @@ node scripts/seed-demo.mjs --check
 
 打开 [Web](http://localhost:8088)，使用终端输出的观众账号和本地 `.pulsefeed-demo-8090.json` 中的 `password` 登录。请勿分享这个文件。进入「关注」，稍等几秒后应能看到两位作者的三条短片。
 
-[更换端口与独立演示环境](#setup) · [导入与核对说明](#demo) · [10 秒操作演示](docs/screenshots/tour.gif)
+[跟着演示试一遍](#tour) · [更换端口、独立演示环境和数据核对](docs/local-setup.md)
 
 <details>
 <summary>日常停启和故障检查（保留本地数据）</summary>
@@ -55,8 +51,6 @@ docker compose -f apps/docker-compose.yml start
 
 ## 产品演示
 
-[桌面发现页](docs/screenshots/feed-1440.jpg) · [手机发现页](docs/screenshots/feed-390.jpg) · [桌面播放](docs/screenshots/watch-1440.jpg) · [个人主页](docs/screenshots/library-1440.jpg)
-
 <p align="center">
   <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="桌面端大图与网格"></a>
   <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
@@ -64,20 +58,20 @@ docker compose -f apps/docker-compose.yml start
 
 点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。返回同一频道时，在当前标签页恢复上次的浏览位置。
 
-### 从发现到收藏
+### 用观众账号试一遍
 
-1. 在「发现」点作品标题，进入详情。选「沉浸」隐藏评论区，选「连播」在当前列表依次播放，倍速范围为 0.75× 到 2×。
-2. 点收藏，再点头像进入「收藏」。还可以通过「点赞」和「观看历史」找回近期作品。历史按作品去重，异步写入可能延迟几秒。
-3. 桌面侧栏或手机顶栏打开搜索，输入“星湖”。标题按连续文字匹配，搜索页会高亮标题中的原文匹配。搜索、点赞、收藏和观看历史每页最多 50 条，点「加载更多作品」继续浏览。收到评论或点赞后，可从消息直接进入作品。
-4. 在收藏夹打开一条视频，点「下一条」或「连播」。播放顺序沿用打开时已加载的收藏列表。搜索和作者主页同理。
-5. 发布超过 16 MiB 的视频时，可查看已完成分片、平均传输速度和剩余时间估算。重新选择同一文件续传时，只统计本次新增的传输量。
+1. **搜索并收藏。** 搜索“星湖”，打开《月光下的星湖》，点收藏。若时间筛选后结果为空，点「查看全部时间」保留关键词。清空输入框可回到最近搜索，最多保留 8 个词。
+2. **从点赞列表连播。** 点击头像进入[个人主页](docs/screenshots/library-1440.jpg)。导入脚本已为观众点赞三条短片，打开「点赞」里的第一条，点「连播」。按 Esc 返回，焦点会回到最初打开的作品。
+3. **试试播放控制。** 在[桌面播放器](docs/screenshots/watch-1440.jpg)上悬停进度条预览画面，省流模式下只显示时间。手机上可在视频上半区快速上滑切换作品，两端都可选择 0.75× 至 2× 倍速。
+4. **发布自己的作品。** 拖入视频，暂停在喜欢的画面，[截取封面](docs/screenshots/publish-frame.jpg)后发布。超过 16 MiB 自动分片，速度与剩余时间按本次新增的上传量估算。
 
 <p align="center">
-  <a href="docs/screenshots/watch-390.jpg"><img width="38%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、沉浸、倍速和连播"></a>
-  <a href="docs/screenshots/library-390.jpg"><img width="38%" src="docs/screenshots/library-390.jpg" alt="手机端个人主页与收藏网格"></a>
+  <a href="docs/screenshots/search-390.jpg"><img width="31%" src="docs/screenshots/search-390.jpg" alt="按标题搜索星湖并筛选近 7 天的作品"></a>
+  <a href="docs/screenshots/watch-390.jpg"><img width="31%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、倍速和连播"></a>
+  <a href="docs/screenshots/library-390.jpg"><img width="31%" src="docs/screenshots/library-390.jpg" alt="手机端个人主页与收藏网格"></a>
 </p>
 
-播放位置、倍速和未发出的评论与发布文案保存在当前页面内存中，站内切换可恢复。刷新、关闭标签页或退出登录后清空。离开发布页后须重新选择素材。
+站内切换会保留最近四个打开过详情的来源列表、播放位置、倍速及草稿。发布失败后可返回原页重试。刷新、关页、退出账号会清除这些内存记录。分片续传另有会话记录，刷新后需重新选择同一视频。
 
 <sub>以上为 [Chrome 自动验收](apps/web/e2e/discover.cjs) 对生产构建的截图。视频来自仓库原创素材，用户、互动计数和时间为演示数据。</sub>
 
@@ -88,7 +82,7 @@ docker compose -f apps/docker-compose.yml start
 
 [查看取关后的手机空状态](docs/screenshots/empty-390.jpg)
 
-手机上在视频上半区快速上滑看下一条、下滑返回上一条。桌面端按 ↑ / ↓ 或在视频区域滚动。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。主评论和回复均可继续加载。评论未发出时，关闭详情会先请求确认。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+桌面端按 ↑ / ↓ 或在视频区域滚动切换作品。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。主评论和回复均可继续加载。评论未发出时，关闭详情会先请求确认。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
 
 ![桌面端登录页](docs/screenshots/access.png)
 
@@ -97,9 +91,9 @@ docker compose -f apps/docker-compose.yml start
 <details>
 <summary><strong>查看发布工作台、个人主页和消息中心</strong></summary>
 
-在发布页拖入视频即可本地预览，确认标题、简介与封面后再上传。上传中可以取消。视频上传成功后，如果封面上传或创建作品失败，留在本页即可复用视频继续发布。发布成功后可直接进入“我的作品”，无需等待首页缓存刷新。
+创建请求响应丢失时，返回发布页可复用原素材、上传地址与请求键。若重新选择素材，会按块比对是否与待确认的文件相同。文案或文件内容变化会生成新键。清空草稿不会删除已发布的作品。
 
-![发布工作台与本地视频预览](docs/screenshots/studio.png)
+![截取视频画面并预览封面](docs/screenshots/publish-frame.jpg)
 
 <p align="center">
   <img src="docs/screenshots/mine-sm.png" width="34%" alt="手机端个人主页和新发布的作品">
@@ -110,11 +104,13 @@ docker compose -f apps/docker-compose.yml start
 
 </details>
 
-<sub>发布、个人主页、点赞和关注通知来自本地测试账号的真实操作。</sub>
+<sub>截帧图来自 Chrome 自动化用例。个人主页、点赞和关注通知来自本地测试账号。</sub>
 
 <a id="design"></a>
 
 ## 分发架构
+
+Gin API 负责接收发布请求，Relay 将待分发事件发往 RabbitMQ，独立的 Go Worker 再更新 Redis。读关注流时，系统合并粉丝收件箱和大作者发件箱，再补齐当前用户的互动状态。这样能减少大作者发布时的写入量，代价是读取时要合并多个来源。
 
 <details>
 <summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>
@@ -143,15 +139,40 @@ flowchart TD
 
 </details>
 
-### 本轮改动与验证
+<a id="changes"></a>
 
-以下对照以本仓库的 `7f24a42` 为起点。点击提交可以查看改动和测试，项目上游见开头的 GCFeed 链接。
+### 与参考项目的实现对照
 
-| 场景 | 原先的行为 | 现在如何验证 |
+参考 [GCFeed 的 2e08ea1 版本](https://github.com/LeoninCS/GCFeed/tree/2e08ea17568e20877071080781e1b044552aee92)。该版本已有 Go API、Worker、React、Redis 互动计数和 RabbitMQ。下表列出能从两边源码直接验证的差异。
+
+| 场景 | 参考版本 | PulseFeed 的改动与证据 |
 | --- | --- | --- |
-| [收藏连播与评论重试](https://github.com/waiting2050/PulseFeed/commit/0e71f60) | 下一条可能来自最新流，返回详情会生成新的评论键 | 收藏只有 A、C 时从 A 到 C。断开评论响应，后退重试仍用原键。 |
-| [取消后的延迟重试](https://github.com/waiting2050/PulseFeed/commit/a8741fa) | 旧的点赞请求重发可能分配更高版本 | 点赞 K1、取消 K2、重放 K1，核对最终状态、版本和计数。 |
-| [个人记录和搜索翻页](https://github.com/waiting2050/PulseFeed/commit/01dd1df) | 只能读取前 50 条 | 构造 51 条时间相同的记录，按作品 ID 破同分，核对两页顺序。 |
+| 取消后重放旧点赞 | [Redis 互动状态](https://github.com/LeoninCS/GCFeed/blob/2e08ea17568e20877071080781e1b044552aee92/apps/api/internal/infra/cache/feed_cache.go#L436-L490)比较当前记录中的请求键 | [按用户和键保存 MySQL 回执](apps/api/internal/infra/persistence/interaction/receipt.go)，[测试旧请求重放与响应丢失](apps/api/test/integration/action_count_integration_test.go) |
+| 从收藏或搜索连续播放 | [Web 入口](https://github.com/LeoninCS/GCFeed/blob/2e08ea17568e20877071080781e1b044552aee92/apps/web/src/App.jsx)集中管理页面交互 | [列表来源与翻页](apps/web/src/lib/library.js)按账号和浏览记录隔离。[Chrome 回归](apps/web/e2e/discover.cjs)验证跨页去重、返回和发布重试。 |
+| 性能验证 | [k6 与 Grafana](https://github.com/LeoninCS/GCFeed/blob/2e08ea17568e20877071080781e1b044552aee92/docs/performance-testing.md) | [固定样本校验](scripts/bench-feed.mjs)检查 ID 数量及顺序。[长期采样](scripts/soak-feed.mjs)记录延迟、内存和数据库等待。 |
+
+<a id="recovery"></a>
+
+<details>
+<summary><strong>故障恢复图 · 如何判断重试是否安全</strong></summary>
+
+```mermaid
+flowchart TD
+  A["互动请求重试"] --> B{"用户和请求键已存在？"}
+  B -->|否| C["占位后执行，异步失败可回退同步写"]
+  B -->|是| D{"同作品、动作和目标状态？"}
+  D -->|否| E["409，核对请求"]
+  D -->|是| F{"已有响应？"}
+  F -->|是| G["返回已存结果"]
+  F -->|否| H{"动作事务已提交？"}
+  H -->|是| I["只读当前状态与计数，补存回执"]
+  H -->|否| J["409，刷新核对，不重做"]
+```
+
+**为什么保留 API 和 Worker 两个进程？** 两者共享模型与事务边界。Worker 可独立处理积压，HTTP 请求不用等待全量分发。代价是共享数据库，迁移需兼容两个版本。当前规模下继续按模块拆分服务会增加网络调用和一致性维护成本。
+
+**依赖故障时怎么做？** Redis 页缓存失败可回源 MySQL，需留意连接池等待。已配置 RabbitMQ 时，发布事务会留下待投递事件，Relay 恢复后重试。互动发布失败另走同步落库。详见[恢复实验与边界](docs/optimization-plan.md)。
+</details>
 
 <details>
 <summary><strong>为什么取消后重试旧请求不会重新点赞？</strong></summary>
@@ -175,7 +196,7 @@ sequenceDiagram
   A-->>W: 返回 K1 当时的结果，跳过写入
 ```
 
-图示为携带键的正常异步路径。重放响应描述原请求的结果，当前状态以重新读取为准。缺省键只保证连续写入相同状态不会重复计数。保留期限、冲突与故障窗口见[一致性说明](docs/architecture.md)。
+图示为携带键的正常异步路径。已保存的成功回执描述原请求结果。若只有事务提交标记，恢复时记录的是那一刻的数据库状态，可能已包含后续操作。缺省键只保证连续写入相同状态不会重复计数。保留期限、冲突与故障窗口见[一致性说明](docs/architecture.md)。
 </details>
 
 ### 一条视频如何进入关注流
@@ -286,96 +307,6 @@ node scripts/bench-feed.mjs --port=8090 --stages=60:15,120:30
 
 </details>
 
-<a id="setup"></a>
-
-## 开发配置与独立演示
-
-如需自定义配置，可从仓库根目录进入 `apps` 创建环境文件。已按默认配置启动的读者可跳过本节。
-
-```bash
-cd apps
-test -f .env || cp .env.example .env
-docker compose up -d --build --wait
-```
-
-<details>
-<summary>Windows PowerShell 启动与端口冲突处理</summary>
-
-```powershell
-cd apps
-if (!(Test-Path .env)) { Copy-Item .env.example .env }
-docker compose up -d --build --wait
-```
-
-如果 Windows 拒绝绑定 8090，确认 18090 空闲后，可在同一个 PowerShell 窗口执行以下命令。容器间通信仍使用 8090。
-
-```powershell
-$env:API_PORT = "18090"
-docker compose up -d --wait
-Invoke-RestMethod http://localhost:18090/health
-node ../scripts/seed-demo.mjs 18090
-node ../scripts/seed-demo.mjs 18090 --check
-```
-
-用 Vite 单独开发前端时，在 `apps/web` 中设置 `$env:PULSEFEED_API = "http://127.0.0.1:18090"`，然后运行 `npm ci` 和 `npm run dev`。
-
-</details>
-
-| 默认服务 | 地址 |
-| --- | --- |
-| Web | [localhost:8088](http://localhost:8088) |
-| API 健康检查 | [localhost:8090/health](http://localhost:8090/health) |
-| RabbitMQ 管理台 | [localhost:15673](http://localhost:15673) |
-
-<a id="demo"></a>
-
-### 导入与核对演示内容
-
-<details>
-<summary>想在演示后只清掉示例数据？先用独立 Compose 项目启动</summary>
-
-以下 PowerShell 命令从仓库根目录执行。先用 `docker compose ls -a` 和 `docker volume ls` 确认项目名 `pulsefeed-tour`、同名前缀卷和演示端口都未被使用。此项目只放示例数据。请在新窗口运行，避免修改日常开发配置。
-
-```powershell
-$env:MYSQL_PORT='23307'
-$env:REDIS_PORT='26380'
-$env:RABBITMQ_PORT='25673'
-$env:RABBITMQ_UI_PORT='35673'
-$env:WORKER_METRICS_PORT='29092'
-$env:API_PORT='28090'
-$env:WEB_PORT='28088'
-docker compose -f apps/docker-compose.yml -p pulsefeed-tour up -d --build --wait
-if ($LASTEXITCODE -ne 0) { throw '请先检查演示容器状态' }
-Invoke-RestMethod http://127.0.0.1:28090/health -ErrorAction Stop
-node scripts/seed-demo.mjs 28090
-node scripts/seed-demo.mjs 28090 --check
-```
-
-打开 [独立演示站](http://localhost:28088)，用观众账号确认最新流有三条短片，关注流里有两位作者。重复执行导入命令应提示已导入。清理前检查项目里没有要保留的作品。以下命令会删除该独立项目的容器及其全部卷。不要对日常开发项目运行。
-
-```powershell
-docker compose -f apps/docker-compose.yml -p pulsefeed-tour down --volumes
-if ($LASTEXITCODE -eq 0) { Remove-Item -LiteralPath .pulsefeed-demo-28090.json }
-```
-
-</details>
-
-在本地开发环境启动 API 和 Worker 后，用 Node.js 20+ 从**仓库根目录**运行以下命令。它会通过 HTTP 写入 2 位作者、1 位观众、3 条原创短片、2 条关注、3 个赞和 1 条评论。
-
-```bash
-node scripts/seed-demo.mjs
-```
-
-| 晨光穿过山谷 | 月光下的星湖 | 暮色与远山 |
-| --- | --- | --- |
-| ![清晨](scripts/demo/dawn.jpg) | ![星夜](scripts/demo/moon.jpg) | ![夕阳](scripts/demo/dusk.jpg) |
-
-使用终端输出的观众账号登录，打开「关注」，点开视频后上下滑动。切换到星夜作品的作者账号，可以查看互动消息。异步分发可能需要几秒，列表未更新时点「刷新」。
-
-- 如果 API 在 18090 端口，运行 `node scripts/seed-demo.mjs 18090`。
-- 随机密码和执行进度保存在仓库根目录的 `.pulsefeed-demo-<端口>.json`，已被 Git 忽略。请保密。保留文件并串行重跑可跳过已完成步骤。运行 `node scripts/seed-demo.mjs 18090 --check` 可只读核对三条作品、封面和视频（默认端口可省略）。检查使用 GET 请求，不校验关注关系或完整播放。若重建了数据库，请先移走对应的进度文件。
-- 想逐个请求查看响应，可在 VS Code REST Client 打开 [feed.http](docs/feed.http)，修改端口后按顺序运行。只读示例覆盖最新流、游标翻页、详情、评论和热榜。
-
 ## 运维与自动化验证
 
 <details>
@@ -424,7 +355,7 @@ PR 与 main 的相关代码变动还会启动独立 MySQL、Redis、RabbitMQ，�
 
 ## 技术问答与源码
 
-[用 6 道练习复盘重试、播放顺序、联合游标和压测](docs/interaction-lab.md) · [固定数据集复测方法](docs/feed-performance.md)
+[用 9 道练习复盘重试、播放顺序、联合游标和压测](docs/interaction-lab.md) · [固定数据集复测方法](docs/feed-performance.md)
 
 | 问题 | 设计与取舍 | 验证 |
 | --- | --- | --- |
