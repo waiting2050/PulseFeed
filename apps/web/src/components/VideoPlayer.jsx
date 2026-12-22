@@ -1,3 +1,4 @@
+import { recall, remember } from '../lib/reading.js'
 // VideoPlayer.jsx 提供播放器：播放/暂停、静音、可拖动进度与全屏；样式沿用 tokens，不引入皮肤库。
 // 播放期间按会话采集首帧耗时、卡顿次数、播放时长与完播状态，结束/卸载时用既有 QoS 接口上报一次。
 import React, { useCallback, useEffect, useRef, useState } from 'react'
@@ -48,6 +49,7 @@ function initialSession() {
 
 export default function VideoPlayer({
   clipId,
+  feedOwner,
   src,
   poster,
   title,
@@ -59,6 +61,9 @@ export default function VideoPlayer({
   onPlayComplete,
   onError,
 }) {
+  const positionKey = 'position:' + feedOwner + ':' + clipId
+  const speedKey = 'speed:' + feedOwner
+  const [speed, setSpeed] = useState(() => recall(speedKey) || 1)
   const containerRef = useRef(null)
   const videoRef = useRef(null)
   const sessionRef = useRef(null)
@@ -203,7 +208,17 @@ export default function VideoPlayer({
     setCurrent(next)
   }
 
+  function resumePosition(video) {
+    const offset = recall(positionKey)
+    if (sessionRef.current && !sessionRef.current.hasPlayed && offset && video.currentTime < 0.2 && offset < video.duration - 0.5) {
+      video.currentTime = offset
+    }
+  }
+
   function handlePlay() {
+    const video = videoRef.current
+    resumePosition(video)
+    video.playbackRate = speed
     const session = ensureSession()
     session.resumeAt = performance.now()
     onPlayStart?.()
@@ -233,6 +248,7 @@ export default function VideoPlayer({
   }
 
   function handleEnded() {
+    remember(positionKey, null)
     const session = sessionRef.current
     let playedMs = 0
     if (session) {
@@ -282,9 +298,15 @@ export default function VideoPlayer({
         onEnded={handleEnded}
         onWaiting={handleWaiting}
         onCanPlay={() => setBuffering(false)}
-        onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
+        onLoadedMetadata={({ currentTarget: video }) => {
+          setDuration(video.duration || 0)
+          resumePosition(video)
+        }}
         onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
-        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+        onTimeUpdate={({ currentTarget: video }) => {
+          setCurrent(video.currentTime)
+          if (!video.ended && sessionRef.current?.hasPlayed) remember(positionKey, video.currentTime)
+        }}
         onVolumeChange={(event) => setMuted(event.currentTarget.muted)}
         onError={handleMediaError}
       />
@@ -315,6 +337,16 @@ export default function VideoPlayer({
             {formatClock(current)} / {formatClock(duration)}
           </span>
         ) : null}
+        {variant === 'sheet' && (
+          <select className="pf-speed" aria-label="播放倍速" value={speed} onChange={event => {
+            const next = Number(event.target.value)
+            setSpeed(next)
+            remember(speedKey, next)
+            videoRef.current.playbackRate = next
+          }}>
+            {[0.75, 1, 1.25, 1.5, 2].map(rate => <option key={rate} value={rate}>{rate}×</option>)}
+          </select>
+        )}
         <input
           type="range"
           className="pf-player-seek"

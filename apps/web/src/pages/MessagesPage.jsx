@@ -1,6 +1,7 @@
 // MessagesPage.jsx 渲染站内消息列表：按类型展示图标与标签、标题正文、未读态，
 // 支持单条点击标记已读与“全部已读”，并同步顶栏未读徽章。
 import React, { useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import EmptyState from '../components/EmptyState.jsx'
 import ErrorBanner from '../components/ErrorBanner.jsx'
 import Icon from '../components/Icon.jsx'
@@ -29,7 +30,16 @@ function messageMeta(kind) {
 export default function MessagesPage({ unread, onUnreadChange }) {
   const messages = useApi(() => api.messages({ limit: 20 }), [])
   const [items, setItems] = useState([])
-  const [filter, setFilter] = useState('全部')
+  const navigate = useNavigate()
+  const [params, setParams] = useSearchParams()
+  const filter = params.get('filter') || '全部'
+  function destination(message) {
+    if (['FOLLOW', 'followed'].includes(message.kind) && message.actor_id > 0) return '/users/' + message.actor_id
+    if (['LIKE', 'COMMENT'].includes(message.kind) && message.target_id > 0) {
+      return '/clip/' + message.target_id + '?from=' + encodeURIComponent('/messages?' + params.toString())
+    }
+    return ''
+  }
   const [loadingMore, setLoadingMore] = useState(false)
   const [cursor, setCursor] = useState('')
   const [marking, setMarking] = useState(false)
@@ -152,7 +162,7 @@ export default function MessagesPage({ unread, onUnreadChange }) {
       <div className="pf-filters" role="group" aria-label="筛选已加载的消息">
         {['全部', '未读', '点赞', '评论', '关注', '系统'].map(label => (
           <button key={label} type="button" aria-pressed={label === filter}
-            onClick={() => setFilter(label)}>{label}</button>
+            onClick={() => setParams({ filter: label }, { replace: true })}>{label}</button>
         ))}
       </div>
       <ErrorBanner message={messages.error} onRetry={messages.retry} />
@@ -193,8 +203,12 @@ export default function MessagesPage({ unread, onUnreadChange }) {
                 <button
                   type="button"
                   className={message.read ? 'pf-message' : 'pf-message is-unread'}
-                  onClick={() => handleMarkRead(message)}
-                  disabled={message.read || busy}
+                  onClick={() => {
+                    const path = destination(message)
+                    if (!message.read) void handleMarkRead(message)
+                    if (path) navigate(path)
+                  }}
+                  disabled={busy || (message.read && !destination(message))}
                 >
                   <span
                     className={`pf-message-icon is-${String(message.kind || 'system').toLowerCase()}`}
@@ -213,6 +227,7 @@ export default function MessagesPage({ unread, onUnreadChange }) {
                       {message.actor_id > 0 ? ` · 用户 ${message.actor_id}` : ''}
                     </span>
                   </span>
+                  {destination(message) && <span className="pf-msg-open" aria-hidden="true">›</span>}
                   {message.read ? null : (
                     <span className="pf-message-unread" aria-label="未读">
                       <span aria-hidden="true" />

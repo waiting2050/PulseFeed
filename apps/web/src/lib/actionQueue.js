@@ -1,6 +1,6 @@
 // PUT/DELETE express the desired state. Only one write for a clip + action
 // may be in flight. The user can still toggle either control immediately.
-export function createActionQueue(send, patch, reportError) {
+export function createActionQueue(send, patch, reportError, onSettled = () => {}) {
   const pending = new Map()
 
   async function drain(key, id, kind, field, count, entry) {
@@ -19,6 +19,7 @@ export function createActionQueue(send, patch, reportError) {
       if (wanted !== entry.wanted) continue
       pending.delete(key)
       patch(id, entry.confirmed)
+      onSettled(id, entry.confirmed)
     }
   }
 

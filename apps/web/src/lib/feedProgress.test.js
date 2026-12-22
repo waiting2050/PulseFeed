@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { beforeEach, test } from 'node:test'
 import {
-  syncFollowProgress, loadFeedOffset, saveFeedOffset,
+  syncClipProgress, syncFollowProgress, loadFeedOffset, saveFeedOffset,
   clearAllFeedProgress,
   clearFeedProgress,
   feedCacheOwner,
@@ -101,4 +101,16 @@ test('follow changes refresh membership but preserve unrelated accounts and curs
   assert.equal(loadFeedProgress('42', 'latest').cursor, 'next')
   assert.deepEqual(loadFeedProgress('43', 'following'), page)
   assert.deepEqual(loadFeedProgress('43', 'latest'), page)
+})
+
+test('confirmed reactions update every cached scene for only this viewer', () => {
+  for (const scene of ['latest','following','hot','for-you']) {
+    saveFeedProgress('42', scene, progress)
+    saveFeedProgress('43', scene, progress)
+  }
+  syncClipProgress('42', 7, {liked: false, saved: true, comment_count: 2})
+  for (const scene of ['latest','following','hot','for-you']) {
+    assert.deepEqual(loadFeedProgress('42', scene).items[0], {clip_id:7,liked:false,saved:true,comment_count:2})
+    assert.deepEqual(loadFeedProgress('43', scene), progress)
+  }
 })

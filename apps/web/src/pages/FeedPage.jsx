@@ -18,7 +18,7 @@ import Spinner from '../components/Spinner.jsx'
 import Toast from '../components/Toast.jsx'
 import useMediaPrefetch from '../hooks/useMediaPrefetch.js'
 import { ApiError, api, newClientId } from '../lib/api.js'
-import { loadFeedOffset, saveFeedOffset, clearFeedProgress, loadFeedProgress, saveFeedProgress } from '../lib/feedProgress.js'
+import { syncClipProgress, loadFeedOffset, saveFeedOffset, clearFeedProgress, loadFeedProgress, saveFeedProgress } from '../lib/feedProgress.js'
 
 const SCENES = [
   { key: 'latest', label: '最新' },
@@ -62,26 +62,6 @@ function readFrom(raw) {
   }
 }
 
-// normalizeClip 把单条查询结果补齐为详情弹层所需的完整视图字段。
-function normalizeClip(data, clipId) {
-  return {
-    clip_id: Number(data && data.clip_id) || Number(clipId),
-    creator_id: data ? data.creator_id : 0,
-    title: (data && data.title) || '',
-    video_url: (data && data.video_url) || '',
-    cover_url: (data && data.cover_url) || '',
-    duration_ms: (data && data.duration_ms) || 0,
-    published_at: data ? data.published_at : '',
-    liked: Boolean(data && data.liked),
-    saved: Boolean(data && data.saved),
-    like_count: Number(data && data.like_count) || 0,
-    save_count: Number(data && data.save_count) || 0,
-    comment_count: Number(data && data.comment_count) || 0,
-    play_count: Number(data && data.play_count) || 0,
-    creator: null,
-  }
-}
-
 export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const navigate = useNavigate()
   const location = useLocation()
@@ -92,6 +72,15 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const from = readFrom(new URLSearchParams(location.search).get('from'))
   const scene = clipId ? (from ? from.scene : DEFAULT_SCENE) : readScene(location.search)
   const backPath = from ? from.path : `/feed?scene=${scene}`
+
+  const [continuous, setContinuous] = useState(false)
+  const [cinema, setCinema] = useState(false)
+  useEffect(() => {
+    if (!clipId) {
+      setCinema(false)
+      setContinuous(false)
+    }
+  }, [clipId])
 
   const [wide, setWide] = useState(() => {
     try { return localStorage.getItem('pulsefeed.layout') !== 'grid' } catch { return true }
@@ -219,6 +208,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     (kind, id, active) => api[kind](id, active),
     patchItem,
     setActionError,
+    (id, patch) => syncClipProgress(feedOwner, id, patch),
   ))
   useEffect(() => () => actions.clear(), [actions])
 
@@ -247,7 +237,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     let alive = true
     api.getClip(missingId)
       .then(data => {
-        if (alive) setDeepItem(normalizeClip(data, missingId))
+        if (alive) setDeepItem({ ...data, request_id: newClientId('detail') })
       })
       .catch(err => {
         if (alive) setDeepError(err.message)
@@ -361,14 +351,17 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
   // 关闭弹层回到来源列表；直接粘贴链接进来的默认回最新场景。
   const closeDetail = useCallback(() => {
+    setContinuous(false)
+    setCinema(false)
     navigate(backPath, { replace: true })
   }, [navigate, backPath])
 
   const handleCommentAdded = useCallback(
     (id, count) => {
+      syncClipProgress(feedOwner, id, { comment_count: count })
       patchItem(id, { comment_count: count })
     },
-    [patchItem],
+    [feedOwner, patchItem],
   )
 
   const activeItem = items[activeIndex] || (deepItem && String(deepItem.clip_id) === clipId ? deepItem : null)
@@ -444,6 +437,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
             <ClipCard
               key={item.request_id + ':' + item.clip_id}
               rank={scene === 'hot' ? index + 1 : undefined}
+              feedOwner={feedOwner}
               priority={index === 0}
               featured={wide && index === 0 && Boolean(item.cover_url || item.video_url)}
               item={item}
@@ -481,6 +475,12 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         <DetailSheet
           key={activeItem.clip_id}
           item={activeItem}
+          continuous={continuous}
+          setContinuous={setContinuous}
+          cinema={cinema}
+          setCinema={setCinema}
+          feedOwner={feedOwner}
+          scene={activeIndex >= 0 ? scene : ''}
           index={activeIndex}
           total={items.length}
           onStep={stepDetail}

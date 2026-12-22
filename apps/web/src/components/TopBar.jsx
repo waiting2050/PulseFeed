@@ -5,6 +5,7 @@ import Avatar from './Avatar.jsx'
 
 const TABS = [
   { key: 'feed', label: '发现', icon: 'home' },
+  { key: 'search', label: '搜索作品', icon: 'search' },
   { key: 'messages', label: '消息', icon: 'bell' },
   { key: 'playback', label: '播放设置', icon: 'sliders' },
   { key: 'publish', label: '发布作品', icon: 'plus' },
@@ -44,6 +45,10 @@ export default function TopBar({ tab, onTab, unread, me, onLogout, onProfile }) 
         </nav>
 
         <div className="pf-topbar-right">
+          <button type="button" className="pf-icon-btn pf-search-open" aria-label="搜索作品" title="搜索作品"
+            aria-current={tab === 'search' ? 'page' : undefined} onClick={() => onTab('search')}>
+            <Icon name="search" size={20} />
+          </button>
           <button type="button" className="pf-avatar-btn" onClick={onProfile} aria-current={tab === 'profile' ? 'page' : undefined} aria-label="我的主页">
             <Avatar name={(me && me.nickname) || '我'} src={me && me.avatar_url} />
             <span>{me?.nickname || '我的主页'}</span>

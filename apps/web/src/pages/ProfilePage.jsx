@@ -2,14 +2,13 @@ import { updateFollow } from '../lib/follow.js'
 // ProfilePage.jsx 同时承载「我的主页」/me 与公开主页 /users/:userId：
 // 资料展示与编辑、关注/取关、关注/粉丝数弹窗列表、作品栅格游标分页。
 import React, { useEffect, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import Avatar from '../components/Avatar.jsx'
-import ClipCover from '../components/ClipCover.jsx'
 import EmptyState from '../components/EmptyState.jsx'
 import ErrorBanner from '../components/ErrorBanner.jsx'
 import Spinner from '../components/Spinner.jsx'
 import useApi from '../hooks/useApi.js'
-import { formatDuration, formatTime } from '../lib/format.js'
+import { ClipGrid, Collection } from '../components/Collection.jsx'
 import { api } from '../lib/api.js'
 
 const CLIP_LIMIT = 12
@@ -309,11 +308,14 @@ function RelationListModal({ userId, kind, onOpenUser, onClose }) {
 export default function ProfilePage({ feedOwner, me, onMeChange }) {
   const navigate = useNavigate()
   const params = useParams()
+  const [query, setQuery] = useSearchParams()
   const routeRaw = params.userId
   const myId = Number(me && me.user_id) || 0
   const routeUserId = routeRaw ? Number(routeRaw) : 0
   const validRoute = !routeRaw || (Number.isInteger(routeUserId) && routeUserId > 0)
   const isSelf = !routeRaw || routeUserId === myId
+  const sections = { posts: '我的作品', likes: '点赞', saves: '收藏', history: '观看历史' }
+  const tab = isSelf && Object.hasOwn(sections, query.get('tab')) ? query.get('tab') : 'posts'
   const targetId = isSelf ? myId : routeUserId
 
   const [clips, setClips] = useState([])
@@ -418,7 +420,7 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
   }
 
   function openClip(clip) {
-    const from = isSelf ? '/me' : `/users/${targetId}`
+    const from = isSelf ? '/me?tab=' + tab : `/users/${targetId}`
     navigate(`/clip/${clip.clip_id}?from=${encodeURIComponent(from)}`)
   }
 
@@ -520,9 +522,17 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
         </p>
       ) : null}
 
-      {profile.data ? (
+      {isSelf && profile.data && (
+        <nav className="pf-library" aria-label="我的内容">
+          {Object.entries(sections).map(([key, label]) => (
+            <button type="button" key={key} aria-pressed={tab === key} onClick={() => setQuery({tab:key}, {replace:true})}>{label}</button>
+          ))}
+        </nav>
+      )}
+      {profile.data && tab !== 'posts' && <Collection key={tab} kind={tab} openClip={openClip} />}
+      {profile.data && tab === 'posts' ? (
         <section className="pf-profile-clips" aria-labelledby="pf-profile-clips-title">
-          <div className="pf-profile-section-head">
+          <div className={isSelf ? "pf-sr-only" : "pf-profile-section-head"}>
             <h2 id="pf-profile-clips-title">{isSelf ? '我的作品' : '发布的作品'}</h2>
             <span className="pf-page-hint">按发布时间倒序</span>
           </div>
@@ -544,26 +554,7 @@ export default function ProfilePage({ feedOwner, me, onMeChange }) {
           ) : null}
 
           {clips.length > 0 ? (
-            <div className="pf-grid pf-profile-grid">
-              {clips.map((clip) => {
-                const title = clip.title || '未命名内容'
-                return (
-                  <button
-                    key={clip.clip_id}
-                    type="button"
-                    className="pf-profile-clip"
-                    onClick={() => openClip(clip)}
-                    aria-label={`查看作品：${title}`}
-                  >
-                    <ClipCover clipId={clip.clip_id} title={title} coverUrl={clip.cover_url}>
-                      {clip.duration_ms > 0 && <span className="pf-cover-badge">{formatDuration(clip.duration_ms)}</span>}
-                    </ClipCover>
-                    <span className="pf-profile-clip-title">{title}</span>
-                    {clip.published_at && <span className="pf-profile-time">{formatTime(clip.published_at)}</span>}
-                  </button>
-                )
-              })}
-            </div>
+            <ClipGrid clips={clips} openClip={openClip} />
           ) : null}
 
           {hasMore ? (

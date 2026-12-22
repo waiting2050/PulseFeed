@@ -6,19 +6,13 @@ import Icon from './Icon.jsx'
 import Avatar from './Avatar.jsx'
 import ClipCover from './ClipCover.jsx'
 import VideoPlayer from './VideoPlayer.jsx'
-import { api, getToken } from '../lib/api.js'
+import { reportEvent, reportedEvents, rememberEvent } from '../lib/playEvents.js'
+import { getToken } from '../lib/api.js'
 import { formatCount, formatDuration, formatTime } from '../lib/format.js'
-
-// reportedEvents 记录已上报的展示/划走事件，避免同一批请求内重复上报；
-// 卡片卸载重挂后同一 request_id 仍不会重复发送。
-const reportedEvents = new Set()
-function rememberEvent(key) {
-  if (reportedEvents.size >= 4096) reportedEvents.delete(reportedEvents.values().next().value)
-  reportedEvents.add(key)
-}
 
 export default function ClipCard({
   item,
+  feedOwner,
   featured = false,
   priority = false,
   rank,
@@ -45,7 +39,6 @@ export default function ClipCard({
   const hasVideo = Boolean(item.video_url) && !videoFailed
   const cardRef = useRef(null)
   const exposedRef = useRef(false)
-  const playedRef = useRef(false)
   const requestId = item.request_id || ''
 
   const [nearby, setNearby] = useState(() => typeof IntersectionObserver !== 'function')
@@ -59,22 +52,6 @@ export default function ClipCard({
     observer.observe(cardRef.current)
     return () => observer.disconnect()
   }, [hasVideo])
-
-  // reportEvent 统一发送展示/播放事件；未登录、缺少批次或场景时直接跳过。
-  function reportEvent(eventType, eventId, watchMs = 0, completed = false) {
-    if (!requestId || !scene || !getToken()) return
-    api
-      .reportPlayEvent({
-        clipId: item.clip_id,
-        eventId,
-        eventType,
-        scene,
-        requestId,
-        watchMs,
-        completed,
-      })
-      .catch(() => {})
-  }
 
   // 卡片至少半屏可见时上报一次 exposed，同一 request 内不重复。
   useEffect(() => {
@@ -90,13 +67,13 @@ export default function ClipCard({
             if (exposedRef.current || reportedEvents.has(exposureKey)) continue
             exposedRef.current = true
             rememberEvent(exposureKey)
-            reportEvent('exposed', exposureKey)
+            reportEvent(item, scene, 'exposed', exposureKey)
             continue
           }
           // 展示过但从未开始播放就被划走：记一次 skip，不计入播放。
-          if (!entry.isIntersecting && exposedRef.current && !playedRef.current && !reportedEvents.has(skipKey)) {
+          if (!entry.isIntersecting && exposedRef.current && !reportedEvents.has(requestId + ':' + item.clip_id + ':played') && !reportedEvents.has(skipKey)) {
             rememberEvent(skipKey)
-            reportEvent('skip', skipKey)
+            reportEvent(item, scene, 'skip', skipKey)
           }
         }
       },
@@ -108,15 +85,13 @@ export default function ClipCard({
 
   // 开播上报 play；同一播放会话只在首次开播时触发，由播放器保证。
   function handlePlayReport(sessionEventId) {
-    playedRef.current = true
-    reportEvent('play', sessionEventId)
+    reportEvent(item, scene, 'play', sessionEventId)
   }
 
   // 播完上报 complete，watch_ms 取本会话累计播放时长。
   function handlePlayComplete(sessionEventId, playedMs) {
-    playedRef.current = true
     setWatching(false)
-    reportEvent('complete', `${sessionEventId}:complete`, playedMs, true)
+    reportEvent(item, scene, 'complete', `${sessionEventId}:complete`, playedMs, true)
   }
 
   return (
@@ -129,6 +104,7 @@ export default function ClipCard({
               src={item.video_url}
               poster={item.cover_url}
               title={title}
+              feedOwner={feedOwner}
               variant="card"
               suspended={suspended}
               onPlayStart={() => {

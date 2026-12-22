@@ -169,6 +169,7 @@ const defaultSharedLoadTimeout = 3 * time.Second
 
 // Service 提供 Feed 读取用例。
 type Service struct {
+	collections       CollectionReader
 	repo              domfeed.Repository
 	strategies        map[domfeed.Scene]Strategy
 	cache             FeedCache

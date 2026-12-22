@@ -1,3 +1,4 @@
+import { clearReading } from './reading.js'
 // api.js 收口所有 HTTP 访问：统一信封解析、Bearer 注入、幂等键、401 单飞刷新与挂起重放。
 import { clearAllFeedProgress, feedCacheOwner } from './feedProgress.js'
 
@@ -78,6 +79,7 @@ function checkEpoch(epoch) {
 // clearSession 清空两个令牌并通知订阅者；刷新失败与主动登出共用。
 export function clearSession() {
   invalidateQueue()
+  clearReading()
   clearAllFeedProgress()
   localStorage.removeItem(ACCESS_KEY)
   localStorage.removeItem(REFRESH_KEY)
@@ -622,6 +624,7 @@ export const api = {
       skipAuth: true,
     })
     invalidateQueue()
+    clearReading()
     clearAllFeedProgress()
     applyPair(data)
     return data
@@ -658,6 +661,8 @@ export const api = {
   feed: ({ scene, cursor = '', limit = 10 }) => request(`/feed${buildQuery({ scene, cursor, limit })}`),
 
   // 单条内容查询支撑 /clip/:id 深链，列表里没有该条时用它补齐详情。
+  collection: (kind, q) => request('/users/me/collection' + buildQuery({ kind, q })),
+
   getClip: (clipId) => request(`/clips/${clipId}`),
 
   comments: (clipId, { limit = 20, cursor = '', rootCommentId } = {}) =>

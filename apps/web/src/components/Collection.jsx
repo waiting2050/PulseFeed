@@ -1,0 +1,78 @@
+import React, { useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import ClipCover from './ClipCover.jsx'
+import EmptyState from './EmptyState.jsx'
+import ErrorBanner from './ErrorBanner.jsx'
+import Icon from './Icon.jsx'
+import useApi from '../hooks/useApi.js'
+import { api } from '../lib/api.js'
+import { formatDuration, formatTime } from '../lib/format.js'
+
+export function ClipGrid({ clips, openClip }) {
+  return (
+    <div className="pf-grid pf-profile-grid">
+      {clips.map((clip) => {
+        const title = clip.title || '未命名内容'
+        return (
+          <button
+            key={clip.clip_id}
+            type="button"
+            className="pf-profile-clip"
+            onClick={() => openClip(clip)}
+            aria-label={`查看作品：${title}`}
+          >
+            <ClipCover clipId={clip.clip_id} title={title} coverUrl={clip.cover_url}>
+              {clip.duration_ms > 0 && <span className="pf-cover-badge">{formatDuration(clip.duration_ms)}</span>}
+            </ClipCover>
+            <span className="pf-profile-clip-title">{title}</span>
+            <span className="pf-collection-byline">
+              {clip.creator?.nickname && <span>{clip.creator.nickname}</span>}
+              {clip.published_at && <span>{formatTime(clip.published_at)}</span>}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+const empty = { likes: '还没有点赞的作品', saves: '还没有收藏的作品', history: '还没有播放记录', search: '没有找到相关作品' }
+
+export function Collection({ kind, q, openClip }) {
+  const result = useApi(() => api.collection(kind, q), [kind, q])
+  const items = result.data?.items || []
+  if (result.loading) return <p role="status">正在加载作品…</p>
+  if (result.error) return <ErrorBanner message={result.error} onRetry={result.retry} />
+  return (
+    <section className="pf-profile-clips">
+      <div className="pf-results-head">
+        <span>{kind === 'search' ? '按发布时间排序' : '按最近操作排序'} · 最多 50 条</span>
+        <button type="button" onClick={result.retry}><Icon name="refresh" size={16} /> 刷新</button>
+      </div>
+      {items.length ? <ClipGrid clips={items} openClip={openClip} /> :
+        <EmptyState title={empty[kind]} description={kind === 'search' ? '换个标题关键词试试。' : '新记录同步需要几秒，稍后可刷新查看。'} />}
+    </section>
+  )
+}
+
+export function SearchPage() {
+  const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
+  const q = (params.get('q') || '').trim()
+  const [text, setText] = useState(q)
+  const from = '/search?' + params.toString()
+  return (
+    <section className="pf-profile-page">
+      <h1 className="pf-page-title">搜索作品</h1>
+      <form role="search" className="pf-find" onSubmit={event => {
+        event.preventDefault()
+        if (text.trim()) setParams({ q: text.trim() })
+      }}>
+        <Icon name="search" size={20} />
+        <input type="search" aria-label="作品标题" maxLength={128} autoFocus placeholder="输入作品标题关键词" value={text} onChange={e => setText(e.target.value)} />
+        <button type="submit" className="pf-primary-btn" disabled={!text.trim()}>搜索</button>
+      </form>
+      {q && <Collection key={q} kind="search" q={q} openClip={clip => navigate('/clip/' + clip.clip_id + '?from=' + encodeURIComponent(from))} />}
+    </section>
+  )
+}
