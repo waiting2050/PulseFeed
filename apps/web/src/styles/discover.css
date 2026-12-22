@@ -5,6 +5,7 @@
 .pf-feed-heading .pf-scene-hint { margin: 0 6px 0 auto; }
 .pf-feed-heading .pf-scene { padding: 10px 2px; min-height: 42px; }
 .pf-feed-heading .pf-scene-tabs { align-items: center; border-radius: 0; }
+.pf-feed-heading .pf-scene:focus-visible { outline-offset: -2px; border-radius: 6px; }
 .pf-feed-heading .pf-layout-switch, .pf-feed-heading .pf-feed-refresh {
   height: 40px; flex: none; border-radius: 12px; border: 1px solid var(--line);
   display: inline-flex; align-items: center; justify-content: center; color: var(--text-2);

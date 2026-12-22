@@ -99,7 +99,15 @@ async function check(browser, width) {
   await page.waitForURL('**/clip/30?**')
   await page.keyboard.press('Escape')
   await page.locator('.pf-sheet').waitFor({ state: 'hidden' })
-  await page.getByRole('tab', { name: '热门', exact: true }).click()
+  const scenes = page.getByRole('tablist', { name: '内容场景' })
+  assert.equal(await scenes.locator('[tabindex="0"]').count(), 1)
+  await scenes.locator('[aria-selected=true]').focus()
+  for (const [key, label] of [['ArrowLeft','推荐'], ['Home','最新'], ['End','推荐'], ['ArrowRight','最新'], ['ArrowRight','热门']]) {
+    await page.keyboard.press(key)
+    assert.equal(await scenes.locator(':focus').textContent(), label)
+  }
+  assert.equal(await scenes.locator('[aria-selected=true]').textContent(), '最新')
+  await page.keyboard.press('Enter')
   await page.locator('.pf-card').nth(99).waitFor({ state: 'attached' })
   await page.waitForFunction(() => document.querySelector('.pf-card video'))
   assert.ok(await page.locator('.pf-card video').count() < 30)
@@ -394,7 +402,7 @@ async function run() {
   const server = await preview({ preview: { host: '127.0.0.1', port: 15173, strictPort: true } })
   let browser
   try {
-    browser = await chromium.launch({ channel: 'chrome' })
+    browser = await chromium.launch(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' })
     for (const width of [390, 1440]) await checkLibrary(browser, width)
     for (const width of [390, 1440]) await checkSessionAndComments(browser, width)
     for (const width of [1440, 390, 320, 768]) await check(browser, width)
