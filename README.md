@@ -1,153 +1,178 @@
-<div align="center">
-
-<img src="docs/screenshots/pulsefeed.svg" alt="PulseFeed" width="104">
-
-# PulseFeed
-
-### 一个围绕 Feed 分发与消息可靠性的 Go 短视频系统
-
-从作品发布、异步分发，到关注流聚合与个性化推荐。
-
-<p>
-  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/waiting2050/PulseFeed/ci.yml?branch=main&label=CI&logo=github" alt="CI status"></a>
-  <img src="https://img.shields.io/badge/Go-Gin-00ADD8?logo=go&logoColor=white" alt="Go and Gin">
-  <img src="https://img.shields.io/badge/MySQL-Redis-4479A1?logo=mysql&logoColor=white" alt="MySQL and Redis">
-  <img src="https://img.shields.io/badge/RabbitMQ-Worker-FF6600?logo=rabbitmq&logoColor=white" alt="RabbitMQ and Worker">
-  <img src="https://img.shields.io/badge/Docker_Compose-React-2496ED?logo=docker&logoColor=white" alt="Docker Compose and React">
-</p>
-
-<a href="docs/screenshots/tour.gif"><strong>▶ 观看 10 秒产品演示</strong></a>
-&nbsp;·&nbsp;
-<a href="docs/project-guide.md#tour">完整功能导览</a>
-&nbsp;·&nbsp;
-<a href="docs/routes-snapshot.md">API 清单</a>
-
-</div>
+[![PulseFeed · Go 短视频分发与推荐系统](docs/screenshots/discovery-cover.jpg)](#tour)
 
 <p align="center">
-  <img src="docs/screenshots/feed-1440.jpg" alt="PulseFeed 桌面端视频发现与 Feed 页面" width="82%">
+  <a href="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml"><img alt="CI 构建状态" src="https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml/badge.svg?branch=main"></a>
 </p>
 
 <p align="center">
-  <sub>桌面端浏览 · 视频播放 · 搜索互动 · 个人主页</sub>
+  <strong>一套从作品发布、异步分发到个性化 Feed 的完整短视频系统。</strong><br>
+  Go · Gin · MySQL · Redis · RabbitMQ · React
 </p>
-
----
-
-## 项目是什么
-
-PulseFeed 是一个使用 **Go** 构建的短视频应用。它不只是视频列表和 CRUD：项目重点实现了发布事件可靠投递、推拉结合的关注流、缓存回源合并，以及 API 与后台 Worker 的协作。
-
-**项目形态：模块化单体 + 独立 Worker。** 当前没有拆成微服务；API 与 Worker 共享领域模型和基础设施，通过 MySQL、Redis 与 RabbitMQ 协作。
-
-## 核心设计
-
-<table>
-  <tr>
-    <td width="50%">
-      <strong>01 · 可靠发布</strong><br>
-      作品与 Outbox 事件在同一 MySQL 事务提交；Relay 投递 RabbitMQ，收到 publisher confirm 后再标记完成。<br>
-      <a href="apps/api/internal/application/outbox/relay.go">查看 Relay 实现</a>
-    </td>
-    <td width="50%">
-      <strong>02 · 推拉结合 Feed</strong><br>
-      普通作者将作品分发到粉丝 Inbox；大作者写入自己的 Outbox，读取时再合并，避免发布时对大量粉丝逐一写入。<br>
-      <a href="apps/api/internal/application/clip/fanout_worker.go">查看分发 Worker</a>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
-      <strong>03 · 并发回源控制</strong><br>
-      Feed 页缓存配合进程内 singleflight 合并同页并发回源；用户相关状态独立组装，避免把个性化结果混进共享缓存。<br>
-      <a href="apps/api/internal/application/feed/service.go">查看 Feed 服务</a>
-    </td>
-    <td width="50%">
-      <strong>04 · 幂等与异步处理</strong><br>
-      对消息重复投递、互动重试和分发重复写入分别设置幂等边界；Worker 承担耗时的分发与持久化任务。<br>
-      <a href="docs/project-guide.md#recovery">查看恢复与重放设计</a>
-    </td>
-  </tr>
-</table>
-
-## 一条核心链路
 
 <p align="center">
-  <img src="docs/screenshots/following-path.svg" alt="作品发布经过 MySQL Outbox、Relay、RabbitMQ 和 Worker，最终进入粉丝 Inbox 或作者 Outbox" width="96%">
+  <a href="#tour"><strong>产品演示</strong></a>　·　
+  <a href="#design">系统架构</a>　·　
+  <a href="#verify">性能实测</a>　·　
+  <a href="#quickstart">快速启动</a>　·　
+  <a href="#docs">文档</a>
 </p>
 
-1. API 在一个事务中写入作品和待投递事件，提交后返回。
-2. Relay 读取 Outbox，向 RabbitMQ 发布并等待 broker confirm。
-3. Worker 消费事件：普通作者写粉丝 Inbox，大作者更新作者 Outbox。
-4. 关注流读取 Inbox 与已关注大作者的 Outbox，合并排序、去重并补齐作品卡片。
+<a id="tour"></a>
 
-**取舍：** 推拉结合降低大作者发布时的写放大，但增加了关注流读取时的合并成本。当前按 10,000 粉丝阈值切换分发策略，这是项目的实现参数，不是通用最佳值。
+## 产品一览
 
-## 工程验证
+<p align="center">
+  <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="PulseFeed 桌面端发现页"></a>
+  <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="PulseFeed 移动端发现页"></a>
+</p>
+<p align="center">
+  <sub>桌面与移动端 · 实际前端截图，使用演示视频与账号</sub>
+</p>
 
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <h2>216,000</h2>
-      <strong>连续成功请求</strong><br>
-      <sub>60 QPS · 60 分钟 · 零失败</sub>
-    </td>
-    <td align="center" width="33%">
-      <h2>6.58 ms</h2>
-      <strong>分钟 P99 最高值</strong><br>
-      <sub>本机固定速率最新流读取</sub>
-    </td>
-    <td align="center" width="33%">
-      <h2>2,956 QPS</h2>
-      <strong>Nginx 入口短测吞吐</strong><br>
-      <sub>1,000 并发 · P99 约 732 ms</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/screenshots/tour.gif"><strong>观看 10 秒操作演示 ↗</strong></a>　·　
+  <a href="#quickstart">启动完整应用 ↗</a>
+</p>
 
-这些数据来自不同测试，不能互相替代：一小时测试验证固定 60 QPS 下的持续读取；1,000 并发数据是本机 10 秒短测，尾延迟仍然偏高，**不代表线上容量或高并发问题已经解决**。
+- **发现与播放**：最新、热门、关注、推荐四种 Feed；支持连播、倍速和沉浸观看。
+- **互动与个人空间**：点赞、评论、收藏、关注、搜索以及观看历史。
+- **创作与发布**：视频上传、封面截帧、分片续传，发布后异步完成分发。
 
-项目还包含真实 MySQL / Redis / RabbitMQ 集成测试、Go race 检测、Web 构建与测试、Docker Compose 镜像构建，以及 Prometheus / Grafana 监控配置。
+<details>
+<summary>更多界面：播放、搜索、个人主页与发布工作台</summary>
 
-- [一小时稳定性测试与原始数据](docs/feed-performance.md)
-- [缓存回源、SQL 执行计划与证据](docs/latest-evidence.md)
-- [部署验收与故障恢复](docs/deployment-validation.md)
-- [CI 工作流](.github/workflows/ci.yml)
+![桌面端播放器与评论面板](docs/screenshots/watch-1440.jpg)
 
-## 本地运行
+<p align="center">
+  <a href="docs/screenshots/search-390.jpg"><img width="29%" src="docs/screenshots/search-390.jpg" alt="移动端搜索"></a>
+  <a href="docs/screenshots/watch-390.jpg"><img width="29%" src="docs/screenshots/watch-390.jpg" alt="移动端播放详情"></a>
+  <a href="docs/screenshots/library-390.jpg"><img width="29%" src="docs/screenshots/library-390.jpg" alt="移动端个人主页"></a>
+</p>
 
-需要 Docker Compose 与 Node.js 20+。在仓库根目录执行：
+![发布工作台与封面截帧](docs/screenshots/publish-frame.jpg)
+
+[完整产品导览](docs/project-guide.md#tour) · [前端验收](docs/web-validation.md)
+
+</details>
+
+<a id="design"></a>
+
+## 核心架构
+
+采用模块化单体与独立 Worker：Gin API 负责在线请求，Worker 负责消息消费、Feed 分发与互动持久化。应用层编排业务，领域层定义规则，基础设施层负责 MySQL、Redis 和 RabbitMQ 的具体实现。
+
+### 一条视频如何进入关注流
+
+![发布、事务 Outbox、RabbitMQ、推拉分发与关注流合并](docs/screenshots/fanout.svg)
+
+发布事务提交后，Relay 将待发事件可靠投递；Worker 按作者粉丝数量选择推送或拉取。普通作者写粉丝 Inbox，大作者写作者 Outbox，关注流读取时合并、排序、去重并补齐卡片。默认分流阈值为 10,000 粉丝。
+
+### 关键设计
+
+| 工程问题 | PulseFeed 的实现 |
+| :--- | :--- |
+| 发布成功，消息发出前进程退出 | **事务 Outbox + Publisher Confirm**：作品与待投递事件同事务写入，Relay 可继续投递。[源码](apps/api/internal/application/outbox/relay.go) |
+| 大作者发布产生大量写入 | **推拉结合**：普通作者推送至粉丝收件箱，大作者仅更新自己的作品索引，减少写放大。[源码](apps/api/internal/application/clip/fanout_worker.go) |
+| 热点页同时失效 | **页缓存 + singleflight**：同进程合并并发回源，公开卡片与用户互动状态独立组装。[源码](apps/api/internal/application/feed/service.go) |
+| 互动超时后重试、重复投递 | **动作状态与幂等回执**：重复请求不再次执行，已提交但缺少响应的请求可重建回执。[恢复设计](docs/project-guide.md#recovery) |
+
+<details>
+<summary>展开系统全景与四种 Feed 策略</summary>
+
+```mermaid
+flowchart LR
+  web["React Web"] --> api["Gin API"]
+  api --> db[("MySQL")]
+  api --> cache[("Redis")]
+  api --> mq["RabbitMQ"]
+  db --> relay["Outbox Relay"]
+  relay --> mq
+  mq --> worker["Go Worker"]
+  worker --> cache
+  worker --> db
+  prom["Prometheus"] -.-> api
+  prom -.-> worker
+  grafana["Grafana"] --> prom
+```
+
+| Feed | 数据组织 |
+| :--- | :--- |
+| 最新 | 联合游标分页，页缓存与并发回源合并 |
+| 热门 | Redis 分钟桶聚合互动热度 |
+| 关注 | 粉丝 Inbox + 大作者 Outbox 合并读取 |
+| 推荐 | 兴趣与热度加权、曝光过滤和作者交错 |
+
+[架构说明](docs/architecture.md) · [关键路径与源码](docs/project-guide.md#design)
+
+</details>
+
+<a id="verify"></a>
+
+## 性能与工程验证
+
+### 并发读取优化
+
+![本机 1000 并发对比，吞吐增加 47.7%，P99 降低 18.4%](docs/screenshots/feed-metrics.svg)
+
+| 测试 | 基线 | 优化后 |
+| :--- | ---: | ---: |
+| HTTP 吞吐 | 2,001.75 QPS | **2,956.58 QPS** |
+| P95 | 586.58 ms | **349.90 ms** |
+| P99 | 897.14 ms | **732.05 ms** |
+
+<sub>Windows 本机 Docker，经 Nginx 对固定匿名 Latest 首页发压 10 秒、1,000 并发、每页 20 条；优化后仍有较高尾延迟。不是线上容量结论，不含视频传输。</sub>
+
+### 稳定性与缓存回源
+
+- **216,000 次请求，零失败、零跳过。** 固定 60 QPS 连续读取一小时，各分钟 P99 最高 6.58 ms。
+- **640 → 10 次列表 SQL 查询。** 本地 MySQL / Redis 冷缓存对照，10 批 × 64 并发；每批独立缓存键，缓存回填与并发合并共同发挥作用。
+
+以上为不同条件下的独立实验。[性能报告与原始数据](docs/feed-performance.md) · [冷缓存对照与 SQL 执行计划](docs/latest-evidence.md)
+
+<details>
+<summary>查看监控面板与自动化验收</summary>
+
+![Prometheus / Grafana 本地监控面板](docs/screenshots/grafana.png)
+
+CI 覆盖 Go 构建、单元测试和 vet，真实 MySQL / Redis / RabbitMQ 集成测试、关键模块 race 检查、前端生产构建、Chrome 多尺寸回归与 Docker Compose 镜像构建。Prometheus 和 Grafana 提供 Feed 延迟、缓存命中、连接池及服务健康指标。
+
+[CI 工作流](.github/workflows/ci.yml) · [部署与故障恢复](docs/deployment-validation.md) · [工程验证记录](docs/verification-2026-12-19.md)
+
+</details>
+
+<a id="quickstart"></a>
+
+## 快速开始
+
+**只想体验界面？** 下载仓库 ZIP，解压后打开 `scripts/demo/index.html`。离线演示使用模拟数据，不连接真实后端，刷新后重置。[演示页源码](scripts/demo/index.html)
+
+**运行完整应用：** 安装 Docker Compose 与 Node.js 20+，在仓库根目录执行：
 
 ```bash
 docker compose -f apps/docker-compose.yml up -d --build --wait
 node scripts/seed-demo.mjs
+node scripts/seed-demo.mjs --check
 ```
 
-打开 **http://localhost:8088**，使用初始化命令输出的观众账号登录。
+打开 [http://localhost:8088](http://localhost:8088)，使用初始化命令输出的观众账号及本地演示凭据登录。进入「关注」，即可浏览初始化的作品。
 
-只想先看界面？也可以直接打开 [离线演示页](scripts/demo/index.html)。离线版使用模拟数据，不连接后端。
+[运行环境、端口及演示数据](docs/local-setup.md) · [API 接口清单](docs/routes-snapshot.md)
 
-## 技术栈
+<a id="docs"></a>
+<a id="engineering"></a>
+<a id="recovery"></a>
 
-**后端**　Go · Gin · GORM
+## 工程文档
 
-**数据与消息**　MySQL · Redis · RabbitMQ
+| 主题 | 文档 |
+| :--- | :--- |
+| 系统设计 | [工程手册](docs/project-guide.md) · [架构说明](docs/architecture.md) |
+| 后端实战 | [互动回执与业务实验](docs/interaction-lab.md) · [分片上传](docs/chunked-upload-design.md) |
+| 测试与运维 | [性能报告](docs/feed-performance.md) · [部署验收](docs/deployment-validation.md) |
+| 接口与前端 | [API 清单](docs/routes-snapshot.md) · [前端设计](docs/frontend-redesign.md) |
 
-**前端与交付**　React · TypeScript · Docker Compose · GitHub Actions
-
-**可观测性**　Prometheus · Grafana
-
-## 项目文档
-
-| 想了解什么 | 从这里开始 |
-| --- | --- |
-| 架构、关键流程、设计取舍 | [项目工程手册](docs/project-guide.md) |
-| 模块边界与系统结构 | [架构说明](docs/architecture.md) |
-| 本地启动、环境变量与演示数据 | [本地启动指南](docs/local-setup.md) |
-| API 路由与请求示例 | [API 清单](docs/routes-snapshot.md) |
-| 性能测试、监控与告警 | [性能与监控报告](docs/feed-performance.md) |
+当前项目采用模块化单体，并非微服务；推荐是轻量文本向量方案，媒体默认使用本地存储。测试数据来自隔离或本机开发环境，互动异步写入仍存在一致性窗口。[工程手册与已知限制](docs/project-guide.md)
 
 ---
 
-<div align="center">
-  <sub>Built with Go · Designed around reliable delivery, feed fanout and measurable engineering trade-offs.</sub>
-</div>
+<p align="center"><sub>PulseFeed · Go 短视频分发与推荐系统</sub></p>
