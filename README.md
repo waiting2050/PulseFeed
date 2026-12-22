@@ -1,83 +1,74 @@
-[![PulseFeed · 短视频分发与推荐系统，点击观看 10 秒操作演示](docs/screenshots/discovery-cover.jpg)](docs/screenshots/tour.gif)
+# PulseFeed
 
 <p align="center">
-  <a href="docs/screenshots/tour.gif"><strong>观看演示</strong></a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="#quickstart">本地启动</a>　·　<a href="docs/routes-snapshot.md">API 文档</a>
+  <strong>从视频发布、异步分发到个性化推荐的短视频 Feed 系统</strong>
+  <br/>
+  Go · Gin · MySQL · Redis · RabbitMQ · React · Docker Compose
+  <br/><br/>
+  <a href="docs/screenshots/tour.gif"><img src="docs/screenshots/discovery-cover.jpg" alt="PulseFeed 产品操作演示封面" width="92%"></a>
+  <br/>
+  <a href="docs/screenshots/tour.gif"><strong>▶ 观看 10 秒操作演示</strong></a>
+  · <a href="docs/project-guide.md#tour">完整功能导览</a>
+  · <a href="docs/routes-snapshot.md">API 清单</a>
 </p>
 
-**PulseFeed** 用 Go 和 React 实现了从视频发布到个性化推荐的完整流程。用户可以搜索作品、收藏短片，也可以从关注流或收藏夹跨页连播，返回时继续浏览原来的位置。
+PulseFeed 是一个以 Go 为核心的短视频 Feed 项目。它覆盖作品发布、关注流分发、互动、搜索和推荐等主要链路，并通过独立 Worker 处理耗时的异步任务。项目重点不是功能数量，而是**消息可靠投递、推拉结合分发、缓存回源和可复现的工程验证**。
 
-<a id="tour"></a>
+## 项目亮点
 
-<details>
-<summary><strong>界面预览</strong>　搜索、连播与个人收藏</summary>
+| 关注点 | 实现方式 | 可以继续阅读 |
+| --- | --- | --- |
+| 异步发布 | MySQL 事务写入作品与 Outbox；Relay 等待 RabbitMQ publisher confirm 后标记成功 | [Relay](apps/api/internal/application/outbox/relay.go) · [故障演练](docs/deployment-validation.md) |
+| 推拉结合关注流 | 普通作者写粉丝 Inbox；达到 10,000 粉丝阈值后写作者 Outbox，读时合并 | [分发 Worker](apps/api/internal/application/clip/fanout_worker.go) · [关注流读取](apps/api/internal/application/feed/following.go) |
+| 重复投递安全 | 稳定事件 ID、缓存 ZADD/upsert 等幂等写路径；确认与落库之间仍允许重复投递 | [工程手册](docs/project-guide.md#recovery) |
+| 热点回源 | 页缓存与进程内 singleflight 合并同页并发读取，个性化互动状态单独组装 | [Feed 服务](apps/api/internal/application/feed/service.go) |
+| 可观测性 | Prometheus 指标、Grafana 面板及告警规则，覆盖 API、Worker、缓存和数据库连接池 | [监控与告警](docs/feed-performance.md#告警排查) |
+
+## 核心链路：发布如何进入关注流
 
 <p align="center">
-  <a href="docs/screenshots/search-390.jpg"><img width="31%" src="docs/screenshots/search-390.jpg" alt="按标题搜索星湖并筛选近 7 天的作品"></a>
-  <a href="docs/screenshots/watch-390.jpg"><img width="31%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、倍速和连播"></a>
-  <a href="docs/screenshots/library-390.jpg"><img width="31%" src="docs/screenshots/library-390.jpg" alt="手机端个人主页与收藏网格"></a>
+  <img src="docs/screenshots/following-path.svg" alt="发布事件经 Outbox、Relay、RabbitMQ 和 Worker，最终写入粉丝 Inbox 或作者 Outbox" width="96%">
 </p>
 
-[桌面端](docs/screenshots/feed-1440.jpg) · [发布与截帧](docs/screenshots/publish-frame.jpg) · [完整演示](docs/project-guide.md#tour)
+1. API 在同一个 MySQL 事务中写入作品和待投递事件，事务提交后即可响应。
+2. Outbox Relay 轮询待投递事件，向 RabbitMQ 发布并等待 broker confirm。
+3. Worker 消费事件：普通作者按批写入粉丝 Inbox；大作者只更新自己的 Outbox。
+4. 读关注流时，合并 Inbox 与已关注大作者的 Outbox，排序去重，再补齐作品卡片和互动计数。
 
-</details>
+**设计取舍：** 推模型降低普通作者的读取成本；拉模型避免大作者发布时产生大量粉丝写入。代价是关注流读取需要合并多个来源。10,000 粉丝是当前实现中的分流阈值，不是普适的行业常数。
 
-<a id="design"></a>
+## 功能与实现边界
 
-## 一条视频如何进入关注流
-
-启用消息队列后，发布接口把作品和待投递事件写入同一个 MySQL 事务。事务提交后，API 就能返回，粉丝收件箱由后台 Worker 异步更新。
-
-![关注流分发。Relay 将事件投递到 RabbitMQ，Worker 为粉丝数少于一万的作者推送，达到一万后改写作者发件箱。](docs/screenshots/following-path.svg)
-
-**推拉分界点为 1 万粉丝。** 以百万粉丝作者为例，逐人推送需要更新百万份收件箱。改为拉取后，Worker 只更新一份作者索引，代价是读者打开关注流时需要合并更多数据。
-
-[分发 Worker](apps/api/internal/application/clip/fanout_worker.go)　·　[关注流合并](apps/api/internal/application/feed/following.go)　·　[系统全景](docs/project-guide.md#design)
-
-<a id="engineering"></a>
-<a id="recovery"></a>
-
-### 故障恢复与并发控制
-
-- **发布中断**　[Relay](apps/api/internal/application/outbox/relay.go) 在收到 RabbitMQ 确认后标记投递成功。若进程在确认后、标记前退出，事件可能重复投递。[故障演练](docs/deployment-validation.md)
-- **互动重放**　先点赞、再取消，随后重发第一次点赞请求。在成功回执有效期内，服务返回[原请求结果](apps/api/internal/infra/persistence/interaction/receipt.go)，作品仍保持未点赞状态。[跨实例测试](apps/api/test/integration/action_count_integration_test.go)
-- **热点回源**　[Feed 服务](apps/api/internal/application/feed/service.go) 用 singleflight 合并进程内同页请求。复制公共结果后，再填充各自的点赞与收藏状态。
-
-<details>
-<summary><strong>四种信息流</strong>　最新、热门、关注与推荐的读取路径</summary>
-
-| 场景 | 数据路径 |
+| 模块 | 当前实现 |
 | --- | --- |
-| [最新](apps/api/internal/application/feed/service.go) | 按发布时间和 ID 翻页，页缓存配合 singleflight 合并并发回源，空结果短期缓存。 |
-| [热门](apps/api/internal/application/feed/hot.go) | 合并最近 60 个 Redis 分钟桶的互动净变化。MySQL 兜底按累计互动和发布时间衰减计算，排名可能不同。 |
-| [关注](apps/api/internal/application/feed/following.go) | 合并关注作者的推送与拉取结果，批量补齐卡片和计数。 |
-| [推荐](apps/api/internal/application/feed/for_you.go) | 过滤近期曝光，用历史播放和完播构建兴趣向量。跳过整页缓存，卡片不足时最多再读一轮。 |
+| 信息流 | 最新、热门、关注、推荐四种读取场景 |
+| 推荐 | 近期曝光过滤；标题 N-gram 特征哈希向量与播放、完播行为构建兴趣信号 |
+| 互动 | 点赞、收藏等状态变更，包含请求回执与重放处理 |
+| 媒体 | 视频上传、分片处理、封面截取与播放体验 |
+| 工程能力 | Go API 与 Worker、Docker Compose、CI、Prometheus / Grafana |
 
-标题经 [N-gram 特征哈希](apps/api/internal/domain/embedding/hash_ngram.go) 生成 256 维向量。相似度依赖文本片段重合，对同义表达的识别能力有限。分页快照固定时间基准，互动计数仍会变化。
+推荐使用标题文本向量和播放行为，语义理解能力有限；互动异步落库存在短暂延迟；多实例部署仍需为媒体文件提供共享存储。更多流程、接口和限制见[工程手册](docs/project-guide.md)。
 
-</details>
+## 性能与验证
 
-<a id="verify"></a>
+以下结果来自不同测试，**测试范围不可互相替代**：
 
-## 性能实测
+| 验证 | 结果 | 适用范围 |
+| --- | --- | --- |
+| 一小时稳定性 | 60 QPS，216,000 次请求，零失败、零跳过；逐分钟 P99 最大值 6.58 ms | 本机固定速率读取最新流首页，不含视频传输和混合写入 |
+| 同页冷缓存回源 | 10 批 × 64 并发；关闭页缓存执行 640 次列表查询，冷缓存每批共 10 次 | 集成测试中的应用服务与真实 MySQL / Redis；不能单独归因于 singleflight |
+| 1,000 并发短测 | Nginx 入口吞吐量约 2,002 → 2,957 QPS；P99 约 897 → 732 ms | 本机 10 秒列表读取短测；高并发尾延迟仍偏高 |
 
-在版本 `7bb258c` 上，本机通过 Nginx 以 **60 QPS** 连续读取最新流首页 1 小时。共完成 **216,000 次请求**，零失败、零跳过。下图每个点代表一分钟，P99 最高为 6.58 ms。
+- [一小时逐分钟数据](docs/soak-2026-12-22.csv)
+- [回源次数、SQL 执行计划与缓存对照](docs/latest-evidence.md)
+- [短时压测方法、对照数据与局限](docs/feed-performance.md)
+- [部署与故障恢复验收](docs/deployment-validation.md)
 
-[![一分钟一个采样点，最新流首页 P95 与 P99 延迟曲线，横轴为分钟，纵轴为毫秒](docs/screenshots/latest-latency.svg)](docs/soak-2026-12-22.csv)
+**如何解读：** 一小时测试说明固定 60 QPS 下服务能够持续完成列表读取，不代表线上容量。1,000 并发短测仍有较高 P99，是后续需要继续验证的瓶颈，不应把吞吐提升误写成高并发延迟问题已经解决。
 
-另外两组实验分别测量数据库查询次数和 HTTP 吞吐量。均为本地列表读取，不包含视频传输。
+## 本地运行
 
-| 实验条件 | 观测结果 |
-| --- | --- |
-| [同页冷缓存](docs/latest-evidence.md) · 10 批 × 64 并发 | 关闭页缓存时执行 640 次列表 SQL，每批从空缓存开始时共 10 次。 |
-| [短时压测](docs/feed-performance.md) · 1,000 并发 × 10 秒 | 复用上游连接并合并同页读取后，吞吐量从 2,002 升至 2,957 QPS，P99 仍达 732 ms。 |
-
-[逐分钟数据](docs/soak-2026-12-22.csv)　·　[复测条件与局限](docs/project-guide.md#verify)　·　[Grafana 面板](docs/screenshots/grafana.png)
-
-<a id="quickstart"></a>
-
-## 本地启动
-
-安装 Docker Compose 和 Node.js 20+，在仓库根目录运行以下命令。
+需要 Docker Compose 和 Node.js 20+。在仓库根目录执行：
 
 ```sh
 docker compose -f apps/docker-compose.yml up -d --build --wait
@@ -85,16 +76,14 @@ node scripts/seed-demo.mjs
 node scripts/seed-demo.mjs --check
 ```
 
-打开 [localhost:8088](http://localhost:8088)，使用终端显示的观众账号和本地 `.pulsefeed-demo-8090.json` 中的密码登录。进入「关注」即可查看三条演示短片。
+打开 [http://localhost:8088](http://localhost:8088)，使用初始化命令输出的观众账号和本地 `.pulsefeed-demo-8090.json` 中的密码登录。
 
-**仅体验界面**　解压仓库 ZIP 后打开 [scripts/demo/index.html](scripts/demo/index.html)。离线版使用模拟数据，刷新后重置。
+只想快速体验界面：解压仓库后打开 [离线演示页](scripts/demo/index.html)。离线版使用模拟数据，刷新后重置，不连接后端。
 
-[环境配置](docs/local-setup.md)　·　[工程手册](docs/project-guide.md)　·　[自动化测试](https://github.com/waiting2050/PulseFeed/actions/workflows/ci.yml)
+- [完整环境配置](docs/local-setup.md)
+- [项目工程手册](docs/project-guide.md)
+- [CI 工作流](.github/workflows/ci.yml)
 
-<a id="changes"></a>
+## 项目来源
 
-## 项目来源与边界
-
-项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed/tree/2e08ea17568e20877071080781e1b044552aee92)。PulseFeed 在互动回执、跨页连播和性能验证上做了进一步实现，详见[源码对照](docs/project-guide.md#changes)。
-
-推荐采用标题文本向量与播放行为，语义匹配能力有限。互动异步写入会有短暂延迟，多实例部署还需共享媒体存储。
+本项目参考 [GCFeed](https://github.com/LeoninCS/GCFeed/tree/2e08ea17568e20877071080781e1b044552aee92)。PulseFeed 在互动回执、跨页连播、分发链路和性能验证等方面继续实现与验证，具体差异见[源码对照说明](docs/project-guide.md#changes)。
