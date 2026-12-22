@@ -120,6 +120,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
           node e2e/discover.cjs
           node e2e/media.cjs
+          SHOTS=previews node e2e/offline.cjs
 
       - uses: actions/upload-artifact@v4
         if: always()
