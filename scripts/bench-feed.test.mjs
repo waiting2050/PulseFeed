@@ -58,3 +58,32 @@ test('fixed dataset rejects partial or reordered pages even on HTTP 200', async 
     return true
   })
 })
+test('reports server-side Feed and HTTP latency from Prometheus histogram deltas', async t => {
+  let issued = 0, measured = 0
+  const metricsBody = () => {
+    const buckets = (name, labels) => [
+      `${name}_bucket{${labels},le="0.005"} 0`,
+      `${name}_bucket{${labels},le="0.01"} 0`,
+      `${name}_bucket{${labels},le="0.025"} ${measured}`,
+      `${name}_bucket{${labels},le="0.05"} ${measured}`,
+      `${name}_bucket{${labels},le="+Inf"} ${measured}`,
+    ].join('\n')
+    return [
+      buckets('pulsefeed_feed_request_duration_seconds', 'scene="latest"'),
+      buckets('pulsefeed_http_request_duration_seconds', 'method="GET",status="200"'),
+    ].join('\n')
+  }
+  const server = createServer((req, res) => {
+    if (req.url === '/metrics') return res.end(metricsBody())
+    issued++
+    if (issued > 10) measured++
+    res.end(JSON.stringify({ code: 0, data: { items: [{ clip_id: 1 }] } }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const { stdout } = await run('--port=' + server.address().port, '--stages=1:1')
+  const [row] = JSON.parse(stdout).runs
+  assert.equal(row.successful, 1)
+  assert.ok(row.serverLatency.feedP95ms > 0 && row.serverLatency.feedP95ms < 30)
+  assert.ok(row.serverLatency.httpP99ms > 0 && row.serverLatency.httpP99ms < 30)
+})
