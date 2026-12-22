@@ -208,12 +208,16 @@ export default function VideoPlayer({
     setCurrent(next)
   }
 
-  function handlePlay() {
-    const video = videoRef.current
+  function resumePosition(video) {
     const offset = recall(positionKey)
-    if (!sessionRef.current?.hasPlayed && offset && video.currentTime === 0 && offset < video.duration - 0.5) {
+    if (sessionRef.current && !sessionRef.current.hasPlayed && offset && video.currentTime < 0.2 && offset < video.duration - 0.5) {
       video.currentTime = offset
     }
+  }
+
+  function handlePlay() {
+    const video = videoRef.current
+    resumePosition(video)
     video.playbackRate = speed
     const session = ensureSession()
     session.resumeAt = performance.now()
@@ -294,7 +298,10 @@ export default function VideoPlayer({
         onEnded={handleEnded}
         onWaiting={handleWaiting}
         onCanPlay={() => setBuffering(false)}
-        onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
+        onLoadedMetadata={({ currentTarget: video }) => {
+          setDuration(video.duration || 0)
+          resumePosition(video)
+        }}
         onDurationChange={(event) => setDuration(event.currentTarget.duration || 0)}
         onTimeUpdate={({ currentTarget: video }) => {
           setCurrent(video.currentTime)

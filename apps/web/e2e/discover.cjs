@@ -276,7 +276,20 @@ async function checkLibrary(browser, width) {
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(() => localStorage.setItem('pulsefeed.token', 'test.eyJzdWIiOiI5MDAifQ.test'))
-  await page.route('**/demo/*', route => route.fulfill({ path: resolve('../../scripts/demo', new URL(route.request().url()).pathname.split('/').pop()) }))
+  // Chrome needs a seekable media response to restore the saved position.
+  await page.route('**/demo/*', route => {
+    const name = new URL(route.request().url()).pathname.split('/').pop()
+    assert.match(name, /^(dawn|moon|dusk)\.(mp4|jpg)$/)
+    const path = resolve('../../scripts/demo', name)
+    const range = /^bytes=(\d+)-$/.exec(route.request().headers().range || '')
+    if (!range) return route.fulfill({ path })
+    const body = require('node:fs').readFileSync(path)
+    const start = Number(range[1])
+    return route.fulfill({
+      status: 206, contentType: 'video/mp4', body: body.subarray(start),
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': 'bytes ' + start + '-' + (body.length - 1) + '/' + body.length },
+    })
+  })
   await page.route('**/api/**', route => {
     const { pathname, searchParams } = new URL(route.request().url())
     let data = { items: [] }
@@ -327,9 +340,25 @@ async function checkLibrary(browser, width) {
   assert.equal(played.filter(e => e === 'play').length, 1)
   assert.equal(played.filter(e => e === 'complete').length, 1)
   assert.ok(!played.includes('skip'))
+
+  await page.goto('http://127.0.0.1:15173/me')
+  await page.locator('.pf-library').getByText('收藏').click()
+  const clip = page.locator('.pf-profile-clip').nth(2)
+  await clip.click()
+  await page.click('.pf-sheet .pf-player-center')
+  await page.waitForFunction(() => document.querySelector('.pf-sheet video')?.currentTime > 1.5)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.pf-sheet', { state: 'hidden' })
+  await clip.click()
+  await page.locator('.pf-sheet video').evaluate(video => {
+    video.addEventListener('seeked', () => { window.resumedAt = video.currentTime }, { once: true })
+  })
+  await page.click('.pf-sheet .pf-player-center')
+  await page.waitForFunction(() => window.resumedAt > 0.5)
+
   assert.deepEqual(errors, [])
   await page.close()
-  console.log('PASS library, search, draft, read notification, cinema, speed, continuous playback at', width)
+  console.log('PASS library, search, draft, read notification, cinema, speed, resume, continuous playback at', width)
 }
 
 async function run() {
