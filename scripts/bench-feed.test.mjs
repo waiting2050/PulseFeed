@@ -9,7 +9,7 @@ const run = (...args) => promisify(execFile)(process.execPath,
   [fileURLToPath(new URL('./bench-feed.mjs', import.meta.url)), ...args], { timeout: 10000 })
 
 test('rejects mixed modes and out-of-range concurrency before connecting', async () => {
-  for (const args of [['--concurrency=1:1', '--stages=1:1'], ['--concurrency=1001:1'], ['--concurrency=0:1']]) {
+  for (const args of [['--concurrency=1:1', '--stages=1:1'], ['--concurrency=1001:1'], ['--concurrency=0:1'], ['--metrics-port=70000']]) {
     await assert.rejects(run(...args), { code: 2 })
   }
 })
@@ -74,14 +74,18 @@ test('reports server-side Feed and HTTP latency from Prometheus histogram deltas
     ].join('\n')
   }
   const server = createServer((req, res) => {
-    if (req.url === '/metrics') return res.end(metricsBody())
     issued++
     if (issued > 10) measured++
     res.end(JSON.stringify({ code: 0, data: { items: [{ clip_id: 1 }] } }))
   })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => server.close())
-  const { stdout } = await run('--port=' + server.address().port, '--stages=1:1')
+  const metricsServer = createServer((req, res) => res.end(metricsBody()))
+  await Promise.all([
+    new Promise(resolve => server.listen(0, '127.0.0.1', resolve)),
+    new Promise(resolve => metricsServer.listen(0, '127.0.0.1', resolve)),
+  ])
+  t.after(() => { server.close(); metricsServer.close() })
+  const { stdout } = await run('--port=' + server.address().port,
+    '--metrics-port=' + metricsServer.address().port, '--stages=1:1')
   const [row] = JSON.parse(stdout).runs
   assert.equal(row.successful, 1)
   assert.ok(row.serverLatency.feedP95ms > 0 && row.serverLatency.feedP95ms < 30)
