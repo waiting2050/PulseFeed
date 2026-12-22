@@ -22,7 +22,7 @@ PulseFeed 是一个以 Go 为核心的短视频 Feed 项目。它覆盖作品发
 | 推拉结合关注流 | 普通作者写粉丝 Inbox；达到 10,000 粉丝阈值后写作者 Outbox，读时合并 | [分发 Worker](apps/api/internal/application/clip/fanout_worker.go) · [关注流读取](apps/api/internal/application/feed/following.go) |
 | 重复投递安全 | 稳定事件 ID、缓存 ZADD/upsert 等幂等写路径；确认与落库之间仍允许重复投递 | [工程手册](docs/project-guide.md#recovery) |
 | 热点回源 | 页缓存与进程内 singleflight 合并同页并发读取，个性化互动状态单独组装 | [Feed 服务](apps/api/internal/application/feed/service.go) |
-| 可观测性 | Prometheus 指标、Grafana 面板及告警规则，覆盖 API、Worker、缓存和数据库连接池 | [监控与告警](docs/feed-performance.md#告警排查) |
+| 可观测性 | Prometheus 指标、Grafana 面板及告警规则，覆盖 API、Worker、缓存和数据库连接池 | [监控与告警](docs/feed-performance.md) |
 
 ## 核心链路：发布如何进入关注流
 
