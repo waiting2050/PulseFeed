@@ -166,9 +166,9 @@
 .pf-library button { padding: 12px 0; border-bottom: 3px solid transparent; }
 .pf-library button[aria-pressed=true] { color: white; font-weight: 700; border-color: var(--brand); }
 .pf-results-head { justify-content: space-between; color: var(--text-3); font-size: 14px; }
-.pf-results-head button { display: inline-flex; align-items: center; gap: 6px; padding: 8px; }
+.pf-results-head button { min-height: 44px; display: inline-flex; align-items: center; gap: 6px; padding: 8px; }
 .pf-find { padding: 6px 6px 6px 16px; margin: 20px 0; max-width: 700px; gap: 12px; border-radius: 18px; background: var(--surface-1); border: 1px solid var(--line-strong); }
-.pf-find:focus-within { border-color: var(--text-3); }
+.pf-find:focus-within { border-color: var(--cyan); box-shadow: 0 0 0 3px var(--cyan-soft); }
 .pf-find input { min-width: 0; flex: 1; font: inherit; color: white; background: transparent; outline: none; border: 0; }
 .pf-find button { min-height: 40px; padding: 0 22px; border-radius: 13px; }
 .pf-msg-open { font-size: 22px; color: var(--text-3); }
