@@ -18,7 +18,7 @@ export function ClipGrid({ clips, openClip }) {
             key={clip.clip_id}
             type="button"
             className="pf-profile-clip"
-            onClick={() => openClip(clip)}
+            onClick={() => openClip(clip, clips.map(row => row.clip_id))}
             aria-label={`查看作品：${title}`}
           >
             <ClipCover clipId={clip.clip_id} title={title} coverUrl={clip.cover_url}>
@@ -55,7 +55,7 @@ export function Collection({ kind, q, openClip }) {
   )
 }
 
-export function SearchPage() {
+export function SearchPage({ feedOwner }) {
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const q = (params.get('q') || '').trim()
@@ -72,7 +72,7 @@ export function SearchPage() {
         <input type="search" aria-label="作品标题" maxLength={128} autoFocus placeholder="输入作品标题关键词" value={text} onChange={e => setText(e.target.value)} />
         <button type="submit" className="pf-primary-btn" disabled={!text.trim()}>搜索</button>
       </form>
-      {q && <Collection key={q} kind="search" q={q} openClip={clip => navigate('/clip/' + clip.clip_id + '?from=' + encodeURIComponent(from))} />}
+      {q && <Collection key={q} kind="search" q={q} openClip={(clip, queue) => navigate('/clip/' + clip.clip_id + '?from=' + encodeURIComponent(from), { state: { queue, feedOwner } })} />}
     </section>
   )
 }

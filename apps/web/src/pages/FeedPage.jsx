@@ -229,6 +229,10 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
   // 列表变化但仍缺同一个作品时，保留在途请求；只在目标变化时丢弃响应。
   const activeIndex = clipId ? items.findIndex(item => String(item.clip_id) === clipId) : -1
+  // Collection order belongs to the originating page, independent of the latest feed.
+  const queue = location.state?.feedOwner === feedOwner && Array.isArray(location.state.queue)
+    ? location.state.queue : null
+  const position = queue ? queue.findIndex(id => String(id) === clipId) : activeIndex
   const missingId = activeIndex < 0 ? clipId : null
   useEffect(() => {
     setDeepItem(null)
@@ -368,15 +372,15 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
   // 距末尾两条时提前拉一页。整页重复或请求失败时，等用户主动重试。
   useEffect(() => {
-    if (itemsScene !== scene || activeIndex < 0 || items.length - activeIndex > 3 ||
+    if (queue || itemsScene !== scene || activeIndex < 0 || items.length - activeIndex > 3 ||
         prefetchedLength.current === items.length || !hasMore || loadingFirst || loadingMore) return
     void loadMore()
-  }, [activeIndex, items.length, itemsScene, scene, hasMore, loadingFirst, loadingMore])
+  }, [queue, activeIndex, items.length, itemsScene, scene, hasMore, loadingFirst, loadingMore])
 
   function stepDetail(direction) {
-    const next = items[activeIndex + direction]
-    if (activeIndex < 0 || !next) return
-    navigate(`/clip/${next.clip_id}?from=${encodeURIComponent(backPath)}`, { replace: true })
+    const nextId = queue ? queue[position + direction] : items[position + direction]?.clip_id
+    if (position < 0 || !nextId) return
+    navigate(`/clip/${nextId}?from=${encodeURIComponent(backPath)}`, { replace: true, state: location.state })
   }
   const showSkeleton = loadingFirst && items.length === 0
   const [emptyTitle, emptyHint, emptyAction, emptyIcon] = EMPTY_SCENES[scene]
@@ -480,11 +484,11 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
           cinema={cinema}
           setCinema={setCinema}
           feedOwner={feedOwner}
-          scene={activeIndex >= 0 ? scene : ''}
-          index={activeIndex}
-          total={items.length}
+          scene={!queue && activeIndex >= 0 ? scene : ''}
+          index={position}
+          total={queue?.length ?? items.length}
           onStep={stepDetail}
-          onContinue={hasMore ? loadMore : null}
+          onContinue={!queue && hasMore ? loadMore : null}
           loadingMore={loadingMore}
           pageFailed={pageFailed}
           onClose={closeDetail}
