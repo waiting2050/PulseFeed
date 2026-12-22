@@ -28,7 +28,13 @@ K1 已占位，API 在返回前崩溃。相同请求又到了，为什么不能�
 
 **动手练习**　指出新增的两次数据库写入。说明这笔成本为什么不能从匿名列表压测推算。
 
-[查看源码](../apps/api/internal/infra/persistence/interaction/receipt.go)
+**跨实例实验**　实例 A 用 K1 点赞，在投递事件前暂停。实例 B 收到相同的 K1，此时应该返回什么？放行 A 并等它完成，再让 B 用 K2 取消点赞。清空测试缓存后，A 重试 K1，响应中的点赞数和数据库里的点赞数各是多少？
+
+从初始零赞开始，B 第一次重试遇到未完成的占位，得到冲突。最后一次重试读到 K1 完成时的回执，接口返回已点赞、计数 1。服务内部的 `Changed=false` 表示此次未执行新变更。数据库仍然是未点赞、计数 0，版本与 K2 完成时相同。只断言计数 0 会漏掉一次无效的新投递，所以测试还检查发布器是否被再次调用。
+
+在隔离的集成测试环境中，从 `apps/api` 运行 `go test -tags=integration -count=1 -run '^TestActionReceiptAcrossReplicas$' -v ./test/integration`。测试使用真实 MySQL 和 Redis，仅清理自己的缓存前缀。同步测试发布器将事件交给 Worker，未模拟消息代理故障。
+
+[查看回执实现](../apps/api/internal/infra/persistence/interaction/receipt.go) · [查看跨实例测试](../apps/api/test/integration/action_count_integration_test.go)
 
 </details>
 
