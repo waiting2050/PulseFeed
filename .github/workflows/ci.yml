@@ -4,6 +4,8 @@ name: CI
 on:
   push:
     paths:
+      - 'README.md'
+      - 'docs/**'
       - 'apps/monitoring/**'
       - 'scripts/soak-feed.mjs'
       - 'scripts/bench-feed*.mjs'
@@ -15,6 +17,8 @@ on:
       - '.github/workflows/**'
   pull_request:
     paths:
+      - 'README.md'
+      - 'docs/**'
       - 'apps/monitoring/**'
       - 'scripts/soak-feed.mjs'
       - 'scripts/bench-feed*.mjs'
