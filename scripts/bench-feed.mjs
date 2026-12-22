@@ -2,7 +2,7 @@ import http from 'node:http'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const usage = `Usage: node scripts/bench-feed.mjs [--port=18090] [--stages=30:5,60:10]
+const usage = `Usage: node scripts/bench-feed.mjs [--port=18090] [--metrics-port=18090] [--stages=30:5,60:10]
 Use --expect-ids=3,2,1 to require an exact ordered page on a fixed dataset.
 Read-only Latest Feed load test on 127.0.0.1. Each stage is QPS:seconds.
 Use --concurrency=100:10,500:10,1000:10 instead of --stages for clients:seconds.`
