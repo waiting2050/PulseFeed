@@ -13,8 +13,12 @@ test('README links to local files and explicit navigation anchors resolve', () =
   for (const [, link] of markdown.matchAll(/(?:\]\(|(?:src|href)=")([^)"\s]+)/g)) {
     if (link.startsWith('#')) {
       if (!ids.has(link.slice(1))) missing.push(link)
-    } else if (!/^[a-z]+:/i.test(link) && !existsSync(new URL(link, root))) {
-      missing.push(link)
+    } else if (!/^[a-z]+:/i.test(link)) {
+      const [path, anchor] = link.split('#')
+      if (!existsSync(new URL(path, root)) ||
+          (anchor && !read(path).includes('id="' + anchor + '"'))) {
+        missing.push(link)
+      }
     }
   }
   assert.deepEqual(missing, [])
