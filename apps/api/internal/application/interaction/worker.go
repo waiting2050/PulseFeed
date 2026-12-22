@@ -83,7 +83,7 @@ func (event ActionChanged) change() dominteraction.ActionChange {
 	if v == 0 && !event.OccurredAt.IsZero() {
 		v = event.OccurredAt.UnixNano()
 	}
-	return dominteraction.ActionChange{UserID: event.UserID, ActionType: event.ActionType, Active: event.Active, IdempotencyKey: event.IdempotencyKey, Version: v}
+	return dominteraction.ActionChange{ReceiptID: event.ReceiptID, UserID: event.UserID, ActionType: event.ActionType, Active: event.Active, IdempotencyKey: event.IdempotencyKey, Version: v}
 }
 
 func (w *ActionWorker) Handle(ctx context.Context, body []byte) error {

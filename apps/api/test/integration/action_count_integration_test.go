@@ -241,3 +241,47 @@ func TestDelayedActionReplay(t *testing.T) {
 		}
 	}
 }
+
+// Simulate a lost API completion before and after a worker commit.
+func TestActionReceiptRecovery(t *testing.T) {
+	ctx := context.Background()
+	repo := infraaction.New(testDB)
+	id := seedClip(t, 9223, "receipt", time.Now(), 1)
+	defer testDB.Delete(&infraclip.ClipModel{}, "id=?", id)
+	defer testDB.Delete(&infraclip.ClipStatsModel{}, "clip_id=?", id)
+	defer testDB.Delete(&infraaction.ActionModel{}, "clip_id=?", id)
+	defer testDB.Delete(&infraaction.ActionReceipt{}, "clip_id=?", id)
+	if err := testDB.Create(&infraclip.ClipStatsModel{ClipID: id}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := appaction.New(repo)
+	for i := 0; i < 2; i++ {
+		user := int64(9400 + i)
+		key := uniqueKey(fmt.Sprintf("recover-%d", i))
+		c := dom.ActionChange{UserID: user, ActionType: dom.ActionLike, Active: true, IdempotencyKey: key, Version: 1}
+		if _, err := repo.BeginAction(ctx, id, &c); err != nil || c.ReceiptID == 0 {
+			t.Fatal(c, err)
+		}
+		if _, err := svc.Like(ctx, user, id, key); !errors.Is(err, dom.ErrActionConflict) {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := repo.SetAction(ctx, id, c); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if _, err := repo.ApplyBatch(ctx, id, []dom.ActionChange{c}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Unlike(ctx, user, id, key+"-off"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for n := 0; n < 2; n++ {
+			got, err := svc.Like(ctx, user, id, key)
+			if err != nil || got.Changed || got.Active != (i == 0) || got.LikeCount != 1 {
+				t.Fatal(got, err)
+			}
+		}
+	}
+}
