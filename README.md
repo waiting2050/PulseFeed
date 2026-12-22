@@ -5,15 +5,11 @@
   　<a href="#quickstart"><strong>本地启动</strong></a>　·　<a href="#tour">界面预览</a>　·　<a href="#design">分发架构</a>　·　<a href="#verify">性能实测</a>　·　<a href="docs/routes-snapshot.md">接口文档</a>　·　<a href="#engineering">技术问答</a>　·　<a href="docs/interaction-lab.md">实战课</a>
 </p>
 
-**PulseFeed** 是一个用 Go 和 React 构建的短视频平台。用三条演示视频即可走通发布、分发、搜索、收藏和连续播放。[10 秒演示](docs/screenshots/tour.gif) · [与 GCFeed 的实现对照](#changes) · [故障恢复](#recovery)
+**PulseFeed** 是用 Go 和 React 构建的短视频平台。导入三条短片，就能从关注流一路试到搜索、收藏和连播。[看 10 秒演示](docs/screenshots/tour.gif)
 
-**一分钟看懂系统**　Gin API 把作品和待投递事件一起写入 MySQL，独立 Worker 经 RabbitMQ 接收任务并更新 Redis。读关注流时，系统合并粉丝收件箱和大作者发件箱，再补齐当前用户的互动状态。这样能减少大作者发布时的写入量，代价是读取时要合并多个来源。
-
-| 发布后进程退出 | 百万粉丝作者发视频 | 最新流首页缓存失效 |
-| :--- | :--- | :--- |
-| [事务 Outbox](#design) 保留待投递事件，Relay 继续发送 | [推拉结合](#design) 在 1 万粉丝处切换分发路径 | [同页并发回源](docs/latest-evidence.md) 实测 640 次请求只触发 10 次列表查询¹ |
-
-¹ 本地 Latest 首页冷缓存实验，10 批 × 64 并发，每批使用独立缓存键。统计范围为列表查询，详见[测试条件](#verify)。
+- **发布可靠性**　作品和待投递事件在同一个 MySQL 事务中写入。进程中途退出后，Relay 可以继续投递。[查看故障恢复流程](#recovery)
+- **关注流分发**　粉丝数达到 1 万后，改为写入作者发件箱，读关注流时再与粉丝收件箱合并。[对照 GCFeed 的实现](#changes)
+- **热点请求合并**　本机最新流首页冷缓存实验中，10 批 × 64 个并发请求共触发 **10 次列表查询**。每批使用独立缓存键。[查看实验条件与 SQL](docs/latest-evidence.md)
 
 <a id="quickstart"></a>
 
@@ -29,7 +25,7 @@ node scripts/seed-demo.mjs --check
 
 打开 [Web](http://localhost:8088)，使用终端输出的观众账号和本地 `.pulsefeed-demo-8090.json` 中的 `password` 登录。请勿分享这个文件。进入「关注」，稍等几秒后应能看到两位作者的三条短片。
 
-[更换端口、独立演示环境和数据核对](docs/local-setup.md) · [10 秒操作演示](docs/screenshots/tour.gif)
+[跟着演示试一遍](#tour) · [更换端口、独立演示环境和数据核对](docs/local-setup.md)
 
 <details>
 <summary>日常停启和故障检查（保留本地数据）</summary>
@@ -53,8 +49,6 @@ docker compose -f apps/docker-compose.yml start
 
 ## 产品演示
 
-[桌面发现页](docs/screenshots/feed-1440.jpg) · [手机发现页](docs/screenshots/feed-390.jpg) · [桌面播放](docs/screenshots/watch-1440.jpg) · [个人主页](docs/screenshots/library-1440.jpg)
-
 <p align="center">
   <a href="docs/screenshots/feed-1440.jpg"><img width="74%" src="docs/screenshots/feed-1440.jpg" alt="桌面端大图与网格"></a>
   <a href="docs/screenshots/feed-390.jpg"><img width="21.4%" src="docs/screenshots/feed-390.jpg" alt="手机端播放和互动"></a>
@@ -62,16 +56,17 @@ docker compose -f apps/docker-compose.yml start
 
 点击「立即播放」在原位观看，点标题打开详情。右上角可以切换大图和网格，浏览器会记住选择。返回同一频道时，在当前标签页恢复上次的浏览位置。
 
-### 试用路径
+### 用观众账号试一遍
 
-1. **搜一条。** 输入“星湖”，按近 7 天或近 30 天筛选。搜索记录只在本标签页保留最近 8 个词，可手动清空。[手机截图](docs/screenshots/search-390.jpg)
-2. **看下一条。** 从收藏夹打开详情，点击「连播」。到页尾继续读收藏，返回时恢复原列表和滚动位置。点赞、历史、搜索、作者作品也支持跨页播放。
-3. **试试播放器。** 选择 0.75× 至 2× 倍速，桌面悬停进度条预览画面，支持的浏览器可切换画中画。省流模式下悬停只显示时间。
-4. **发自己的作品。** 拖入视频，暂停在喜欢的画面，截取封面。超过 16 MiB 自动分片，速度与剩余时间按本次新增的上传量估算。[截帧演示](docs/screenshots/publish-frame.jpg)
+1. **搜索并收藏。** 搜索“星湖”，打开《月光下的星湖》，点收藏。若时间筛选后结果为空，点「查看全部时间」保留关键词。清空输入框可回到最近搜索，最多保留 8 个词。
+2. **从点赞列表连播。** 点击头像进入[个人主页](docs/screenshots/library-1440.jpg)。导入脚本已为观众点赞三条短片，打开「点赞」里的第一条，点「连播」。按 Esc 返回，焦点会回到最初打开的作品。
+3. **试试播放控制。** 在[桌面播放器](docs/screenshots/watch-1440.jpg)上悬停进度条预览画面，省流模式下只显示时间。手机上可在视频上半区快速上滑切换作品，两端都可选择 0.75× 至 2× 倍速。
+4. **发布自己的作品。** 拖入视频，暂停在喜欢的画面，[截取封面](docs/screenshots/publish-frame.jpg)后发布。超过 16 MiB 自动分片，速度与剩余时间按本次新增的上传量估算。
 
 <p align="center">
-  <a href="docs/screenshots/watch-390.jpg"><img width="38%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、沉浸、倍速和连播"></a>
-  <a href="docs/screenshots/library-390.jpg"><img width="38%" src="docs/screenshots/library-390.jpg" alt="手机端个人主页与收藏网格"></a>
+  <a href="docs/screenshots/search-390.jpg"><img width="31%" src="docs/screenshots/search-390.jpg" alt="按标题搜索星湖并筛选近 7 天的作品"></a>
+  <a href="docs/screenshots/watch-390.jpg"><img width="31%" src="docs/screenshots/watch-390.jpg" alt="手机端作品详情、倍速和连播"></a>
+  <a href="docs/screenshots/library-390.jpg"><img width="31%" src="docs/screenshots/library-390.jpg" alt="手机端个人主页与收藏网格"></a>
 </p>
 
 站内切换会保留最近四个打开过详情的来源列表、播放位置、倍速及草稿。发布失败后可返回原页重试。刷新、关页、退出账号会清除这些内存记录。分片续传另有会话记录，刷新后需重新选择同一视频。
@@ -85,7 +80,7 @@ docker compose -f apps/docker-compose.yml start
 
 [查看取关后的手机空状态](docs/screenshots/empty-390.jpg)
 
-手机上在视频上半区快速上滑看下一条、下滑返回上一条。桌面端按 ↑ / ↓ 或在视频区域滚动。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。主评论和回复均可继续加载。评论未发出时，关闭详情会先请求确认。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
+桌面端按 ↑ / ↓ 或在视频区域滚动切换作品。接近列表末尾时会提前取下一页，遇到网络错误可按 ↓ 重试。主评论和回复均可继续加载。评论未发出时，关闭详情会先请求确认。焦点位于详情面板时可按空格播放或暂停，按 Esc 返回列表。
 
 ![桌面端登录页](docs/screenshots/access.png)
 
@@ -112,6 +107,8 @@ docker compose -f apps/docker-compose.yml start
 <a id="design"></a>
 
 ## 分发架构
+
+Gin API 负责接收发布请求，Relay 将待分发事件发往 RabbitMQ，独立的 Go Worker 再更新 Redis。读关注流时，系统合并粉丝收件箱和大作者发件箱，再补齐当前用户的互动状态。这样能减少大作者发布时的写入量，代价是读取时要合并多个来源。
 
 <details>
 <summary><strong>系统全景 · 两个 Go 进程如何协作</strong></summary>

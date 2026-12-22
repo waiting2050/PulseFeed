@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useState } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import ClipCover from './ClipCover.jsx'
 import EmptyState from './EmptyState.jsx'
@@ -15,7 +15,7 @@ function Highlight({ title, query }) {
   return <>{title.slice(0, at)}<mark>{query}</mark>{title.slice(at + query.length)}</>
 }
 
-export function ClipGrid({ clips, openClip, query }) {
+function ClipGrid({ clips, openClip, query, openerId, openerRef }) {
   return (
     <div className="pf-grid pf-profile-grid">
       {clips.map((clip) => {
@@ -23,6 +23,7 @@ export function ClipGrid({ clips, openClip, query }) {
         return (
           <button
             key={clip.clip_id}
+            ref={clip.clip_id === openerId ? openerRef : null}
             type="button"
             className="pf-profile-clip"
             onClick={() => openClip(clip)}
@@ -45,18 +46,21 @@ export function ClipGrid({ clips, openClip, query }) {
 
 const empty = { likes: '还没有点赞的作品', saves: '还没有收藏的作品', history: '还没有播放记录', search: '没有找到相关作品' }
 
-export function Collection({ kind, q, feedOwner, userId, days }) {
+export function Collection({ kind, q, feedOwner, userId, days, onResetDays }) {
   const location = useLocation()
   const navigate = useNavigate()
   const key = libraryKey(feedOwner, location.key)
   const source = { kind, q, userId, days }
+  const openerRef = useRef(null)
   const [saved] = useState(() => recall(key))
   const result = useApi(() => readLibrary(source), [key], { immediate: !saved, initialData: saved?.page })
   useLayoutEffect(() => {
-    if (saved) window.scrollTo(0, saved.y)
+    if (!saved) return
+    openerRef.current?.focus({ preventScroll: true })
+    window.scrollTo(0, saved.y)
   }, [saved])
   function openClip(clip) {
-    saveLibrary(key, { source, page: result.data, y: window.scrollY })
+    saveLibrary(key, { source, page: result.data, openerId: clip.clip_id, y: window.scrollY })
     const from = location.pathname + location.search
     navigate('/clip/' + clip.clip_id + '?from=' + encodeURIComponent(from), { state: { key: location.key, feedOwner } })
   }
@@ -73,20 +77,38 @@ export function Collection({ kind, q, feedOwner, userId, days }) {
     result.setData({ ...page, has_more: page.has_more && page.next_cursor !== cursor, items: [...rows.values()] })
   }
 
-  if (result.loading) return <p role="status">正在加载作品…</p>
-  if (result.error) return <ErrorBanner message={result.error} onRetry={result.retry} />
+  async function refresh() {
+    if (more.loading || result.loading) return
+    more.setError('')
+    const page = await result.retry()
+    if (page) remember(key, null)
+  }
+
+  if (!result.data && result.loading) return <p role="status">正在加载作品…</p>
+  if (!result.data && result.error) return <ErrorBanner message={result.error} onRetry={result.retry} />
+  const order = kind === 'search' || kind === 'posts' ? '按发布时间排序' : '按最近操作排序'
   return (
     <section className="pf-profile-clips">
       <div className="pf-results-head">
-        <span>{kind === 'search' || kind === 'posts' ? '按发布时间排序' : '按最近操作排序'} · 已加载 {items.length} 条</span>
-        <button type="button" disabled={more.loading} onClick={() => { remember(key, null); more.setError(''); result.retry() }}><Icon name="refresh" size={16} /> 刷新</button>
+        <span role="status">{result.loading ? '正在刷新…' : order + ' · 已加载 ' + items.length + ' 条'}</span>
+        <button type="button" disabled={more.loading || result.loading} onClick={refresh}>
+          <Icon name="refresh" size={16} /> 刷新
+        </button>
       </div>
-      {items.length ? <ClipGrid clips={items} openClip={openClip} query={q} /> : kind === 'posts' ? (
+      {result.error && <ErrorBanner message={result.error} onRetry={refresh} />}
+      {items.length ? (
+        <ClipGrid clips={items} openClip={openClip} query={q} openerId={saved?.openerId} openerRef={openerRef} />
+      ) : kind === 'posts' ? (
         <EmptyState icon="play" title={userId ? '还没有公开作品' : '发布你的第一条作品'} actionLabel={userId ? undefined : '选择视频'} onAction={() => navigate('/publish')} />
-      ) :
-        <EmptyState title={empty[kind]} description={kind === 'search' ? '换个标题关键词试试。' : '新记录同步需要几秒，稍后可刷新查看。'} />}
-      {more.error ? <ErrorBanner message={more.error} onRetry={appendPage} /> : cursor && (
-        <button type="button" className="pf-ghost-btn pf-collection-more" disabled={more.loading} onClick={appendPage}>
+      ) : kind === 'search' && days ? (
+        <EmptyState icon="search" title={'近 ' + days + ' 天没有匹配的作品'}
+          description="保留关键词，试试更早发布的作品。" actionLabel="查看全部时间" onAction={onResetDays} />
+      ) : (
+        <EmptyState title={empty[kind]} description={kind === 'search' ? '换个标题关键词试试。' : '新记录同步需要几秒，稍后可刷新查看。'} />
+      )}
+      {more.error && <ErrorBanner message={more.error} onRetry={appendPage} />}
+      {cursor && !more.error && !result.error && (
+        <button type="button" className="pf-ghost-btn pf-collection-more" disabled={more.loading || result.loading} onClick={appendPage}>
           {more.loading ? '正在加载…' : '加载更多作品'}
         </button>
       )}
@@ -108,16 +130,20 @@ export function SearchPage({ feedOwner }) {
   }
   const location = useLocation()
   return (
-    <section className="pf-profile-page">
+    <section className="pf-profile-page pf-search-page">
       <h1 className="pf-page-title">搜索作品</h1>
       <form role="search" className="pf-find" onSubmit={event => {
         event.preventDefault()
         if (text.trim()) search(text.trim(), days)
       }}>
         <Icon name="search" size={20} />
-        <input type="search" aria-label="作品标题" maxLength={128} autoFocus={!q} placeholder="输入作品标题关键词" value={text} onChange={e => setText(e.target.value)} />
+        <input type="search" aria-label="作品标题" maxLength={128} autoFocus={!q} placeholder="输入作品标题关键词" value={text} onChange={event => {
+          setText(event.target.value)
+          if (q && !event.target.value) setParams({}, { replace: true })
+        }} />
         <button type="submit" className="pf-primary-btn" disabled={!text.trim()}>搜索</button>
       </form>
+      {!q && !recent.length && <p className="pf-search-hint">输入标题中的几个字，搜索后可按发布时间筛选。</p>}
       {!q && recent.length > 0 && (
         <section aria-label="最近搜索">
           <div className="pf-results-head">最近搜索
@@ -138,7 +164,7 @@ export function SearchPage({ feedOwner }) {
           ))}
         </div>
       )}
-      {q && <Collection key={location.key} kind="search" days={days} q={q} feedOwner={feedOwner} />}
+      {q && <Collection key={location.key} kind="search" days={days} q={q} feedOwner={feedOwner} onResetDays={() => search(q)} />}
     </section>
   )
 }

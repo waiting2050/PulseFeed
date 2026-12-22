@@ -95,6 +95,11 @@ async function check(browser, width) {
   await page.waitForFunction(() => document.querySelector('.pf-card video').currentTime > 0)
   await page.locator('.pf-card-title-btn').first().click()
   await page.locator('.pf-sheet video').waitFor()
+  if (width <= 600) {
+    const bar = page.locator('.pf-player-sheet .pf-player-bar')
+    assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth))
+    assert.ok(await bar.locator('button').evaluateAll(buttons => buttons.length > 0 && buttons.every(b => b.offsetWidth >= 36 && b.offsetHeight >= 44)))
+  }
   await page.getByRole('button', { name: '下一条', exact: true }).first().click()
   await page.waitForURL('**/clip/30?**')
   await page.keyboard.press('Escape')
@@ -311,6 +316,7 @@ async function checkLibrary(browser, width) {
   page.setDefaultTimeout(8000)
   const events = []
   const errors = []
+  let failSearch = false
   page.on('pageerror', e => errors.push(e.message))
   await page.addInitScript(() => localStorage.setItem('pulsefeed.token', 'test.eyJzdWIiOiI5MDAifQ.test'))
   // Chrome needs a seekable media response to restore the saved position.
@@ -340,6 +346,8 @@ async function checkLibrary(browser, width) {
     if (pathname.endsWith('/clip-play-events')) events.push(route.request().postDataJSON())
     if (pathname.endsWith('/collection')) {
       data = { items: items.filter(clip => clip.title.includes(searchParams.get('q') || '')) }
+      if (failSearch && searchParams.has('q')) return route.fulfill({ status: 503, json: { code: 503, message: '暂时不可用' } })
+      if (searchParams.get('days') === '7' && searchParams.get('q') === '晨光') data = { items: [] }
       if (searchParams.get('kind') === 'likes') {
         data = searchParams.get('cursor') === 'next'
           ? { items: [items[0], items[2]] }
@@ -357,11 +365,12 @@ async function checkLibrary(browser, width) {
     await page.screenshot({ path: 'previews/' + name + '-' + width + '.jpg', quality: 90, type: 'jpeg' })
   }
   await page.goto('http://127.0.0.1:15173/me')
-  await page.locator('.pf-profile-clip').nth(20).click()
+  await page.locator('.pf-profile-clip').nth(20).press('Enter')
   await page.waitForSelector('.pf-sheet')
   await page.goBack()
   await page.locator('.pf-profile-clip').nth(20).waitFor()
   await page.waitForFunction(() => window.scrollY > 0)
+  assert.ok(await page.locator('.pf-profile-clip').nth(20).evaluate(el => document.activeElement === el))
   await page.locator('.pf-library').getByText('收藏').click()
   await page.locator('.pf-profile-clip').nth(2).waitFor()
   await capture('library')
@@ -372,6 +381,7 @@ async function checkLibrary(browser, width) {
   await page.waitForURL('**/clip/29?**')
   await page.keyboard.press('Escape')
   await page.locator('.pf-profile-clip').nth(1).waitFor()
+  assert.ok(await page.locator('.pf-profile-clip').first().evaluate(el => document.activeElement === el))
   await page.click('.pf-results-head button')
   await page.click('.pf-collection-more')
   await page.locator('.pf-profile-clip').nth(1).waitFor()
@@ -383,6 +393,13 @@ async function checkLibrary(browser, width) {
   await page.waitForSelector('.pf-library')
   await page.locator('.pf-profile-clip').nth(1).waitFor()
   await page.getByRole('button', { name: '搜索作品', exact: true }).click()
+  await page.fill('.pf-find input', '晨光')
+  await page.click('.pf-find button')
+  await page.getByRole('button', { name: '近 7 天' }).click()
+  await page.getByRole('button', { name: '查看全部时间' }).click()
+  await page.getByRole('button', { name: '查看作品：晨光穿过山谷' }).waitFor()
+  assert.equal(new URL(page.url()).searchParams.has('days'), false)
+  assert.equal(await page.inputValue('.pf-find input'), '晨光')
   await page.fill('.pf-find input', '星湖')
   await page.click('.pf-find button')
   await page.locator('.pf-profile-clip-title mark').waitFor()
@@ -391,7 +408,14 @@ async function checkLibrary(browser, width) {
   await week
   await page.locator('.pf-profile-clip-title mark').waitFor()
   await capture('search')
-  await page.locator('.pf-profile-clip-title mark').waitFor()
+  failSearch = true
+  await page.click('.pf-results-head button')
+  await page.waitForSelector('.pf-error-retry')
+  assert.equal(await page.locator('.pf-profile-clip-title mark').innerText(), '星湖')
+  failSearch = false
+  await page.click('.pf-error-retry')
+  await page.waitForSelector('.pf-results-head button:enabled')
+  assert.equal(await page.locator('.pf-error').count(), 0)
   await page.click('.pf-profile-clip')
   await page.fill('#pf-comment-input', '晚风')
   await page.goBack()
@@ -399,8 +423,8 @@ async function checkLibrary(browser, width) {
   assert.equal(await page.inputValue('#pf-comment-input'), '晚风')
   await page.fill('#pf-comment-input', '')
   await page.keyboard.press('Escape')
-  await page.waitForSelector('.pf-find')
-  await page.getByRole('button', { name: '搜索作品', exact: true }).click()
+  await page.waitForSelector('.pf-profile-clip:focus')
+  await page.fill('.pf-find input', '')
   await page.locator('.pf-search-options').getByText('星湖').waitFor()
   await page.getByText('清空记录').click()
   assert.equal(await page.locator('.pf-search-options button').count(), 0)
