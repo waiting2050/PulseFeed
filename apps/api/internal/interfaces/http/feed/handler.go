@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 
 	appfeed "pulsefeed/internal/application/feed"
 	domfeed "pulsefeed/internal/domain/feed"
@@ -142,4 +143,55 @@ func ok(c *gin.Context, status int, data any) {
 // fail 以统一信封返回错误响应，code 与 HTTP 状态码保持一致。
 func fail(c *gin.Context, status int, message string) {
 	c.JSON(status, gin.H{"code": status, "message": message})
+}
+
+func (h *Handler) GetCard(c *gin.Context) {
+	id, err := strconv.ParseInt(c.Param("clipId"), 10, 64)
+	if err != nil || id <= 0 {
+		fail(c, 400, "无效的作品 ID")
+		return
+	}
+	viewer, _ := middleware.UserIDFromContext(c)
+	items, err := h.service.Cards(c.Request.Context(), viewer, []int64{id})
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	if len(items) == 0 {
+		fail(c, 404, "作品不存在或已下架")
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	ok(c, 200, toFeedEntryResponse(items[0]))
+}
+
+func (h *Handler) Collection(c *gin.Context) {
+	viewer, authenticated := middleware.UserIDFromContext(c)
+	if !authenticated || viewer <= 0 {
+		fail(c, 401, "请先登录")
+		return
+	}
+	kind, q := c.Query("kind"), strings.TrimSpace(c.Query("q"))
+	switch kind {
+	case "likes", "saves", "history":
+	case "search":
+		if q == "" || len([]rune(q)) > 128 {
+			fail(c, 400, "请输入 1 至 128 个字符")
+			return
+		}
+	default:
+		fail(c, 400, "未知的作品分类")
+		return
+	}
+	entries, err := h.service.Collection(c.Request.Context(), viewer, kind, q)
+	if err != nil {
+		mapError(c, err)
+		return
+	}
+	items := make([]feedEntryResponse, 0, len(entries))
+	for _, entry := range entries {
+		items = append(items, toFeedEntryResponse(entry))
+	}
+	c.Header("Cache-Control", "private, no-store")
+	ok(c, 200, feedResponse{Items: items})
 }

@@ -493,3 +493,25 @@ func (r *Repository) FollowingPageMatches(ctx context.Context, viewer int64, c *
 	}
 	return true, nil
 }
+
+// CollectionIDs 返回最近 50 条可见作品，搜索按标题字面匹配。
+func (r *Repository) CollectionIDs(ctx context.Context, viewer int64, kind, q string) ([]int64, error) {
+	var ids []int64
+	query := r.db.WithContext(ctx).Table("pf_clips AS c").Where("c.status = ?", domclip.StatusPublished)
+	switch kind {
+	case "likes", "saves":
+		action := dominteraction.ActionLike
+		if kind == "saves" {
+			action = dominteraction.ActionSave
+		}
+		query = query.Joins("JOIN pf_actions a ON a.clip_id=c.id").Where("a.user_id=? AND a.action_type=? AND a.status=?", viewer, action, dominteraction.StatusActive).Order("a.updated_at DESC, a.id DESC")
+	case "history":
+		query = query.Joins("JOIN pf_play_events e ON e.clip_id=c.id").Where("e.viewer_id=? AND e.event_type=?", viewer, "play").Group("c.id").Order("MAX(e.created_at) DESC, c.id DESC")
+	case "search":
+		query = query.Where("LOCATE(?, c.title)>0", q).Order("c.published_at DESC, c.id DESC")
+	default:
+		return nil, fmt.Errorf("unknown collection")
+	}
+	err := query.Limit(50).Pluck("c.id", &ids).Error
+	return ids, err
+}

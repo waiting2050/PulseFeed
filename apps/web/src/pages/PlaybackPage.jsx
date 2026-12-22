@@ -98,7 +98,7 @@ export default function PlaybackPage() {
               required
             />
             <span className="pf-field-hint">
-              范围 1–32，默认 8；该值决定服务端预加载队列的条数，Feed 首屏后会按此条数预取封面与视频元信息。
+              范围 1–32，默认 8；该值决定服务端预加载队列的条数，Feed 首屏后会按此条数预取封面与视频元信息。省流量或 2G 时跳过预取。
             </span>
           </div>
           <div className="pf-field">
@@ -115,7 +115,7 @@ export default function PlaybackPage() {
               disabled={saving || config.loading}
               required
             />
-            <span className="pf-field-hint">范围 500–10000，默认 2000。</span>
+            <span className="pf-field-hint">仅保存偏好，网页播放器由浏览器自动管理缓冲。</span>
           </div>
           <div className="pf-field">
             <label htmlFor="pf-qos-rate">QoS 采样率</label>

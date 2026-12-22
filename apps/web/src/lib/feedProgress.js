@@ -166,3 +166,13 @@ export function syncFollowProgress(owner, creatorId, following) {
     if (changed) saveFeedProgress(owner, scene, page)
   }
 }
+
+export function syncClipProgress(owner, id, patch) {
+  for (const scene of ['latest', 'following', 'hot', 'for-you']) {
+    const page = loadFeedProgress(owner, scene)
+    const item = page?.items.find(entry => entry.clip_id === id)
+    if (!item) continue
+    Object.assign(item, patch)
+    saveFeedProgress(owner, scene, page)
+  }
+}

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import TopBar from './components/TopBar.jsx'
 import EmptyState from './components/EmptyState.jsx'
+import { SearchPage } from './components/Collection.jsx'
 import LoginPage from './pages/LoginPage.jsx'
 import FeedPage from './pages/FeedPage.jsx'
 import PublishPage from './pages/PublishPage.jsx'
@@ -30,6 +31,7 @@ function readNext(search) {
 
 function tabForPath(pathname) {
   if (pathname === '/me' || pathname.startsWith('/users/')) return 'profile'
+  if (pathname === '/search') return 'search'
   if (pathname.startsWith('/publish')) return 'publish'
   if (pathname.startsWith('/messages')) return 'messages'
   if (pathname.startsWith('/playback')) return 'playback'
@@ -172,14 +174,15 @@ export default function App() {
               />
             }
           />
-          <Route path="/publish" element={<PublishPage key={feedOwner}
+          <Route path="/search" element={<SearchPage key={feedOwner + location.search} />} />
+          <Route path="/publish" element={<PublishPage key={feedOwner} feedOwner={feedOwner}
             onCreated={() => clearFeedProgress(feedOwner, 'latest')}
             onPublished={() => navigate('/me')}
           />} />
-          <Route path="/messages" element={<MessagesPage unread={unread} onUnreadChange={handleUnreadChange} />} />
+          <Route path="/messages" element={<MessagesPage key={feedOwner} unread={unread} onUnreadChange={handleUnreadChange} />} />
           <Route path="/playback" element={<PlaybackPage />} />
-          <Route path="/me" element={<ProfilePage feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
-          <Route path="/users/:userId" element={<ProfilePage feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
+          <Route path="/me" element={<ProfilePage key={feedOwner + location.pathname} feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
+          <Route path="/users/:userId" element={<ProfilePage key={feedOwner + location.pathname} feedOwner={feedOwner} me={me} onMeChange={setMe} />} />
           {/* 单条内容深链：详情弹层由 FeedPage 按 URL 渲染，列表仍留在背后作为关闭后的落点。 */}
           <Route
             path="/clip/:clipId"

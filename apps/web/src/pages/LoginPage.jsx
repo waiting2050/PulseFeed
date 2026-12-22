@@ -24,16 +24,20 @@ export default function LoginPage({ onSuccess }) {
     event.preventDefault()
     setAuthError('')
     setBusy(true)
+    let registered = false
     try {
       if (mode === 'register') {
         await api.register({ account, password, nickname })
+        registered = true
+        setMode('login')
       }
       const data = await api.login({ account, password })
       const nextToken = (data && data.access_token) || ''
       if (!nextToken) throw new Error('登录响应缺少 access_token')
       onSuccess()
     } catch (err) {
-      setAuthError(err.message)
+      if (registered) onPassword('')
+      setAuthError(registered ? '注册成功，请重新输入密码登录。' : err.message)
     } finally {
       setBusy(false)
     }

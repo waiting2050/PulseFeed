@@ -1,3 +1,5 @@
+import { recall, remember } from '../lib/reading.js'
+import { reportEvent } from '../lib/playEvents.js'
 // DetailSheet.jsx 渲染内容详情弹层/移动端 Sheet：封面与播放、操作栏、评论列表与提交。
 import { swipeStep } from '../lib/swipe.js'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
@@ -10,7 +12,7 @@ import useApi from '../hooks/useApi.js'
 import { api, newClientId } from '../lib/api.js'
 import { formatCount, formatTime } from '../lib/format.js'
 
-export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow,
+export default function DetailSheet({ item, feedOwner, scene, continuous, setContinuous, cinema, setCinema, onClose, onLike, onSave, onCommentAdded, viewerId = 0, onCreator, onFollow,
   index = -1, total = 0, onStep, onContinue, loadingMore, pageFailed }) {
   const creator = item.creator || null
   const creatorId = (creator && creator.user_id) || item.creator_id
@@ -43,11 +45,15 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   const wheelLock = useRef(0)
   const [retryClip, setRetryClip] = useState(null)
   const [mediaError, setMediaError] = useState('')
-  const [draft, setDraft] = useState('')
+  const draftKey = 'comment:' + feedOwner + ':' + item.clip_id
+  const [draft, setDraft] = useState(() => recall(draftKey)?.text || '')
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
   const [added, setAdded] = useState([])
-  const [replyTarget, setReplyTarget] = useState(null)
+  const [replyTarget, setReplyTarget] = useState(() => recall(draftKey)?.target || null)
+  useEffect(() => {
+    remember(draftKey, draft ? { text: draft, target: replyTarget } : null)
+  }, [draft, replyTarget, draftKey])
   const [openThread, setOpenThread] = useState(null)
   const [postedReplies, setPostedReplies] = useState({})
   const commentInputRef = useRef(null)
@@ -56,7 +62,11 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
 
   const comments = useComments(item.clip_id)
   const guard = useRef(null)
-  guard.current = () => !submitting && (!draft.trim() || window.confirm('离开将丢弃未发送的评论，继续吗？'))
+  guard.current = () => {
+    if (submitting || (draft.trim() && !window.confirm('离开将丢弃未发送的评论，继续吗？'))) return false
+    remember(draftKey, null)
+    return true
+  }
 
   const [waiting, setWaiting] = useState(false)
   const atEnd = index === total - 1
@@ -75,7 +85,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       if (!loadingMore) onContinue()
       return
     }
-    if (!draft.trim() || window.confirm('切换作品会丢弃未发送的评论，继续吗？')) onStep(direction)
+    if (guard.current()) onStep(direction)
   }
 
   function handleShortcut(event) {
@@ -91,17 +101,6 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     }
   }
 
-  useEffect(() => {
-    setRetryClip(null)
-    setMediaError('')
-    setAdded([])
-    setDraft('')
-    setSubmitError('')
-    setReplyTarget(null)
-    setOpenThread(null)
-    setPostedReplies({})
-    commentKeyRef.current = { key: '', content: '' }
-  }, [item.clip_id])
 
   // 打开时锁定页面滚动、把焦点移入弹层，Esc 关闭并把焦点还给触发元素。
   useEffect(() => {
@@ -118,9 +117,9 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
         return
       }
       if (event.key !== 'Tab' || !dialogRef.current) return
-      const focusable = dialogRef.current.querySelectorAll(
+      const focusable = Array.from(dialogRef.current.querySelectorAll(
         'button:enabled, input:enabled, textarea:enabled, select:enabled, a[href], [tabindex]:not([tabindex="-1"])',
-      )
+      )).filter(node => node.getClientRects().length)
       if (focusable.length === 0) return
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
@@ -155,6 +154,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
       setSubmitError('')
       try {
         const created = await api.createComment(item.clip_id, content, commentKeyRef.current.key, targetId)
+        remember(draftKey, null)
         commentKeyRef.current = { key: '', content: '' }
         if (created.root_comment_id) {
           setPostedReplies((prev) => ({ ...prev, [created.root_comment_id]: created.id }))
@@ -171,7 +171,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
         setSubmitting(false)
       }
     },
-    [draft, submitting, item.clip_id, onCommentAdded, replyTarget],
+    [draft, draftKey, submitting, item.clip_id, onCommentAdded, replyTarget],
   )
 
   const commentItems = mergeComments(added, comments.data?.items || [])
@@ -189,13 +189,18 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
         ref={dialogRef}
           tabIndex={-1}
           onKeyDown={handleShortcut}
-        className="pf-sheet"
+        className="pf-sheet" data-cinema={cinema || undefined}
         role="dialog"
         aria-modal="true"
         aria-labelledby="pf-sheet-title"
       >
         <div className="pf-sheet-head">
-          <span className="pf-sheet-eyebrow">作品详情</span>
+          <div className="pf-view-modes">
+            <button type="button" aria-pressed={cinema} onClick={() => setCinema(!cinema)}>{cinema ? '显示详情' : '沉浸'}</button>
+            {index >= 0 && (total > 1 || canContinue) && (
+              <button type="button" aria-pressed={continuous} onClick={() => setContinuous(!continuous)}>连播</button>
+            )}
+          </div>
           {index >= 0 && (total > 1 || canContinue) && (
             <div className="pf-step">
               <span role="status">{canContinue && loadingMore ? '加载中…' :
@@ -235,7 +240,13 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
                   poster={item.cover_url}
                   title={title}
                   variant="sheet"
-                  autoPlay={retryClip === item.clip_id}
+                  feedOwner={feedOwner}
+                  onPlayReport={id => reportEvent(item, scene, 'play', id)}
+                  onPlayComplete={(id, ms) => {
+                    reportEvent(item, scene, 'complete', id + ':complete', ms, true)
+                    if (continuous && !draft.trim() && !submitting && !document.hidden) step(1)
+                  }}
+                  autoPlay={retryClip === item.clip_id || continuous}
                   onError={() => setMediaError('视频暂时无法播放')}
                 />
               ) : null}

@@ -82,6 +82,19 @@ async function exercise(browser, width) {
   assert.equal(await save.getAttribute('aria-pressed'), 'false')
   await clip.locator('.pf-card-title-btn').click()
   await checkDiscussion(page, done.moon, width)
+  await page.getByRole('button', { name: '搜索作品', exact: true }).click()
+  await page.fill('.pf-find input', '星湖')
+  await page.click('.pf-find button')
+  await page.locator('.pf-profile-clip').getByText('月光下的星湖').waitFor()
+  await page.click('.pf-avatar-btn')
+  for (const name of ['点赞', '收藏', '观看历史']) {
+    const response = page.waitForResponse(r => r.url().includes('/users/me/collection?'))
+    await page.locator('.pf-library').getByText(name, { exact: true }).click()
+    const result = await response
+    assert.equal(result.status(), 200)
+    const { data } = await result.json()
+    if (name === '点赞') assert.ok(data.items.some(row => row.clip_id === done.moon && row.liked))
+  }
   // Publish last, after both widths have verified the same three seeded clips.
   if (width === 390) {
     await page.goto('http://127.0.0.1:8088/publish')

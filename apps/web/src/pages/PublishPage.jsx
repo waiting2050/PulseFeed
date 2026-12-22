@@ -1,3 +1,4 @@
+import { recall, remember } from '../lib/reading.js'
 // PublishPage.jsx 提供上传到创建内容的完整表单、素材预览与分阶段状态反馈。
 import React, { useEffect, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
@@ -46,9 +47,14 @@ function usePreview(file) {
   return src
 }
 
-export default function PublishPage({ onCreated, onPublished }) {
-  const [title, setTitle] = useState('')
-  const [description, setDescription] = useState('')
+export default function PublishPage({ feedOwner, onCreated, onPublished }) {
+  const draftKey = 'publish:' + feedOwner
+  const [saved] = useState(() => recall(draftKey))
+  const [title, setTitle] = useState(saved?.title || '')
+  const [description, setDescription] = useState(saved?.description || '')
+  useEffect(() => {
+    remember(draftKey, title || description ? { title, description } : null)
+  }, [draftKey, title, description])
   const [file, setFile] = useState(null)
   const [cover, setCover] = useState(null)
   const coverPreview = usePreview(cover)
@@ -58,7 +64,7 @@ export default function PublishPage({ onCreated, onPublished }) {
   const [stage, setStage] = useState('')
   const [uploadProgress, setUploadProgress] = useState(null)
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(saved ? '已恢复文案，请重新选择素材' : '')
   // 发布幂等键按「一次提交」粒度保留：提交失败后手动重试沿用同一个 key，成功后清空。
   const publishKeyRef = useRef('')
   const activeUpload = useRef(null)
@@ -282,7 +288,7 @@ export default function PublishPage({ onCreated, onPublished }) {
               message={notice}
               tone="success"
               onDismiss={() => setNotice('')}
-              action={{ label: '查看我的作品', onClick: onPublished }}
+              action={notice === '作品发布成功' ? { label: '查看我的作品', onClick: onPublished } : undefined}
             />
           ) : null}
 

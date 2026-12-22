@@ -153,6 +153,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	// following 场景策略：合并读者 inbox 与大 V outbox，Redis 缺失/禁用自动回源 DB；
 	// hot 场景策略：合并最近 60 个分钟桶的互动增量，窗口为空/不可用自动回源 DB。
 	feedService := appfeed.New(appfeed.LimitDatabaseReads(feedRepo, cfg.Feed.DBReadConcurrency),
+		appfeed.WithCollections(feedRepo),
 		appfeed.WithFeedCache(feedCache),
 		appfeed.WithFollowingStrategy(feedCache),
 		appfeed.WithForYouStrategy(recommendationService),
@@ -259,7 +260,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	api.GET("/users/:userId/relation", optionalAuth, relationHandler.GetStats)
 	api.GET("/users/:userId/following", relationHandler.ListFollowingOf)
 	api.GET("/users/:userId/followers", relationHandler.ListFollowersOf)
-	api.GET("/clips/:clipId", clipHandler.GetByID)
+	api.GET("/clips/:clipId", optionalAuth, feedHandler.GetCard)
 	// Feed 读取允许未登录，携带合法 token 时回显读者互动状态（S9 已生效）。
 	api.GET("/feed", optionalAuth, feedHandler.GetFeed)
 	api.POST("/feed-search", optionalAuth, feedHandler.SearchFeed)
@@ -270,6 +271,7 @@ func Register(engine *gin.Engine, cfg *config.Config, db *sql.DB) error {
 	authed.DELETE("/sessions/current", accountHandler.Logout)
 	authed.GET("/users/me", accountHandler.Me)
 	authed.PATCH("/users/me", accountHandler.UpdateMe)
+	authed.GET("/users/me/collection", feedHandler.Collection)
 	authed.GET("/users/me/clips", clipHandler.ListMine)
 	authed.POST("/clips", clipHandler.Publish)
 	authed.DELETE("/clips/:clipId", clipHandler.Delete)

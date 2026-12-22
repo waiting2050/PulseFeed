@@ -29,24 +29,27 @@
 | GET | `/api/users/:userId/relation` | 可选 | — | `{user_id,following_count,follower_count,following,is_self}` |
 | GET | `/api/users/:userId/following` | 公开 | `?cursor=&limit=` | 关注列表，结构同当前用户关注列表 |
 | GET | `/api/users/:userId/followers` | 公开 | `?cursor=&limit=` | 粉丝列表，结构同当前用户粉丝列表 |
-| GET | `/api/users/:userId/clips` | 公开 | `?cursor=&limit=` | `{items:[{clip_id,creator_id,title,video_url,cover_url,duration_ms,published_at}], next_cursor, has_more}` |
+| GET | `/api/users/:userId/clips` | 公开 | `?cursor=&limit=` | `{items:[{clip_id,creator_id,creator,title,description,video_url,cover_url,duration_ms,published_at}], next_cursor, has_more}` |
 
 ### 2.2 Feed 与推荐读取
 
 | 方法 | 路径 | 鉴权 | 请求要点 | 响应 data 要点 |
 |---|---|---|---|---|
 | GET | `/api/feed` | 可选 | `?scene=latest\|following\|for-you\|hot&cursor=&limit=` | `{items:[{clip_id,creator_id,title,video_url,cover_url,duration_ms,published_at,like_count,save_count,comment_count,play_count,liked,saved}], next_cursor, has_more}` |
+| GET | `/api/users/me/collection` | 登录 | `kind=likes\|saves\|history\|search`，搜索须带 `q` | 最多 50 条可见作品，结构同 Feed，单页 |
 | POST | `/api/feed-search` | 可选 | `{scene, cursor, limit}` | 同上（与 GET 同义） |
 
+> `creator` 包含 `user_id, nickname, avatar_url, following`。搜索按标题子串匹配，关键词去空格后 1–128 字符，按发布倒序。点赞与收藏按操作时间倒序，观看历史仅统计 play 并按作品去重。列表依赖数据库，异步写入期间可能短暂延后。
+>
 > 推荐/展示（impression）类内部接口挂载在 `/internal` 前缀，见 2.6。
 
 ### 2.3 发布与上传
 
 | 方法 | 路径 | 鉴权 | 请求要点 | 响应 data 要点 |
 |---|---|---|---|---|
-| POST | `/api/clips` | 登录 | `{title, video_url, cover_url, duration_ms?}` | `{clip_id, creator_id, title, video_url, cover_url, duration_ms, published_at}` |
+| POST | `/api/clips` | 登录 | `{title, description?, video_url, cover_url, duration_ms?}` | `{clip_id, creator_id, title, description, video_url, cover_url, duration_ms, published_at}` |
 | DELETE | `/api/clips/:clipId` | 登录 | `Idempotency-Key` | 204 空响应 |
-| GET | `/api/clips/:clipId` | 公开 | — | `{clip_id, creator_id, title, video_url, cover_url, duration_ms, published_at}` |
+| GET | `/api/clips/:clipId` | 可选 | — | 同 Feed 单条卡片，含作者、统计和读者互动状态，下架或不存在时返回 404 |
 | GET | `/api/users/me/clips` | 登录 | `?cursor=&limit=` | `{items, next_cursor, has_more}` |
 | POST | `/api/uploads` | 登录 | `multipart/form-data: file, kind` | `{url, kind, cover_url?, duration_ms?}`（静态回读 `/uploads/<name>`） |
 | POST | `/api/uploads/multipart` | 登录 | `{filename,kind,size,sha256?}` | `{upload_id,chunk_size,total_parts,uploaded_parts,status}` |
@@ -75,19 +78,21 @@
 
 | 方法 | 路径 | 鉴权 | 请求要点 | 响应 data 要点 |
 |---|---|---|---|---|
-| POST | `/api/clip-play-events` | 登录 | `{event_id, clip_id, play_duration_ms, completed, impression}` | `{event_id}` |
+| POST | `/api/clip-play-events` | 登录 | `{event_id, clip_id, event_type, scene, request_id, watch_ms, completed, impression?}` | `{event_id}` |
 | PUT | `/api/users/me/following/:targetUserId` | 登录 | 空 | `{user_id, target_user_id, status, following, following_count, follower_count}` |
 | DELETE | `/api/users/me/following/:targetUserId` | 登录 | 空 | 同上 |
 | GET | `/api/users/me/following` | 登录 | `?cursor=&limit=` | `{items:[{user_id,nickname,avatar_url,bio,followed_at}], next_cursor, has_more}` |
 | GET | `/api/users/me/followers` | 登录 | `?cursor=&limit=` | 同上 |
-| GET | `/api/messages` | 登录 | `?cursor=&limit=` | `{items:[{id,actor_id,kind,target_id,event_id,read,read_at,created_at}], next_cursor, has_more}` |
+| GET | `/api/messages` | 登录 | `?cursor=&limit=` | `{items:[{id,actor_id,kind,target_id,title,content,event_id,read,read_at,created_at}], next_cursor, has_more}` |
 | GET | `/api/message-stats/unread` | 登录 | — | `{unread}` |
 | PATCH | `/api/messages` | 登录 | `{ids:[...]}`，空数组或不传表示全部已读 | 按条返回 `{marked}`，全部返回 `{all:true}` |
-| GET | `/api/playback-config` | 登录 | — | `{preload_count, qos_sample_rate}` |
-| PUT | `/api/playback-config` | 登录 | `{preload_count?, qos_sample_rate?}` | 更新后的配置 |
-| GET | `/api/preload-clips` | 登录 | — | `{clip_ids:[int64]}` |
+| GET | `/api/playback-config` | 登录 | — | `{preload_count, qos_sample_rate, buffer_ms}` |
+| PUT | `/api/playback-config` | 登录 | `{preload_count?, qos_sample_rate?, buffer_ms?}` | 更新后的配置 |
+| GET | `/api/preload-clips` | 登录 | — | `{items:[{clip_id,media_url,cover_url,duration_ms}]}` |
 | POST | `/api/playback-qos-reports` | 登录 | `{clip_id, event_id, latency_ms, stall_count, completed, client_info?}` | `{inserted}` |
 
+> 播放事件类型为 `exposed`、`play`、`complete` 或 `skip`。旧字段 `play_duration_ms` 仅用于兼容。
+>
 > QoS 以 `event_id` 唯一键幂等：重复上报返回 `inserted=false`，不重复聚合；`client_info` 为可选字符串，前端放入 `{"duration_ms":<实际播放时长>}`。
 > 消息队列的死信交换机、重试上限与 406 旧队列处理不属于 HTTP 契约，见 `docs/architecture.md` 2.2.1。
 
@@ -99,7 +104,7 @@
 | GET | `/internal/impression-decisions` | `?viewer_id=&clip_id=` | 展示决策 |
 | GET | `/internal/impressions` | `?viewer_id=&days=` | 展示聚合 |
 | POST | `/internal/messages` | `{receiver_id, actor_id, target_id, kind, event_id}` | 站内信幂等创建 |
-| POST | `/internal/playback-qos-reports` | 同 QoS 上报 | `{inserted}` |
+| POST | `/internal/playback-qos-reports` | 同 QoS 上报，另须提供正整数 `reporter_user_id` | `{inserted}` |
 
 ## 3. 容器端口与网关转发
 
@@ -118,4 +123,4 @@
 
 前端开发态（`npm run dev`）与容器态路径一致：均以 `/api`、`/uploads` 为前缀，无需区分环境改 baseURL。
 
-前端页面路由（`/login`、`/feed`、`/publish`、`/messages`、`/playback`、`/clip/:clipId`、`/me`、`/users/:userId`）由 React Router 在浏览器内处理；容器内 nginx 以 `try_files $uri $uri/ /index.html` 回落到 `index.html`，刷新与直接粘贴深链不会 404。
+前端页面路由（`/login`、`/feed`、`/publish`、`/messages`、`/playback`、`/search`、`/clip/:clipId`、`/me`、`/users/:userId`）由 React Router 在浏览器内处理；容器内 nginx 以 `try_files $uri $uri/ /index.html` 回落到 `index.html`，刷新与直接粘贴深链不会 404。

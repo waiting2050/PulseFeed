@@ -195,12 +195,18 @@ async function check(browser, width) {
 async function checkSessionAndComments(browser, width) {
   const page = await browser.newPage({ viewport: { width, height: 844 } })
   page.setDefaultTimeout(6000)
+  let registrations = 0
+  let logins = 0
   let attempts = 0
   let following = true
   const comments = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, user_id: 20, content: '留言 ' + (i + 1) }))
   await page.route('**/api/**', async route => {
     const { pathname, searchParams } = new URL(route.request().url())
     let data = {}
+    if (pathname === '/api/users') registrations++
+    if (pathname === '/api/sessions' && ++logins === 1) {
+      return route.fulfill({ status: 503, json: { code: 503, message: '稍后再试' } })
+    }
     if (pathname === '/api/sessions') data = { access_token: 'test.eyJzdWIiOiI5MDAifQ.test' }
     if (pathname.endsWith('/users/me')) data = { user_id: 900 }
     if (pathname.endsWith('/following/10')) {
@@ -222,7 +228,13 @@ async function checkSessionAndComments(browser, width) {
     await route.fulfill({ json: { code: 0, data } })
   })
   await page.goto('http://127.0.0.1:15173/login')
+  await page.getByRole('tab', { name: '注册', exact: true }).click()
   await page.fill('#pf-account', 'viewer')
+  await page.fill('#pf-password', 'test-only')
+  await page.click('.pf-login-submit')
+  await page.getByText('注册成功，请重新输入密码登录。').waitFor()
+  assert.equal(await page.inputValue('#pf-account'), 'viewer')
+  assert.equal(await page.inputValue('#pf-password'), '')
   await page.fill('#pf-password', 'test-only')
   await page.click('.pf-login-submit')
   await page.getByRole('tab', { name: '关注' }).click()
@@ -251,9 +263,73 @@ async function checkSessionAndComments(browser, width) {
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '退出登录' }).click()
   assert.equal(await page.inputValue('#pf-password'), '')
+  assert.equal(registrations, 1)
   assert.equal(await page.inputValue('#pf-account'), '')
   await page.close()
   console.log('PASS logout, following, draft, comment pagination and retry at', width)
+}
+
+async function checkLibrary(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, locale: 'zh-CN' })
+  page.setDefaultTimeout(8000)
+  const events = []
+  const errors = []
+  page.on('pageerror', e => errors.push(e.message))
+  await page.addInitScript(() => localStorage.setItem('pulsefeed.token', 'test.eyJzdWIiOiI5MDAifQ.test'))
+  await page.route('**/demo/*', route => route.fulfill({ path: resolve('../../scripts/demo', new URL(route.request().url()).pathname.split('/').pop()) }))
+  await page.route('**/api/**', route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    let data = { items: [] }
+    if (pathname.endsWith('/users/me')) data = { user_id: 900, nickname: '小林', bio: '走过山川，记录光影。' }
+    if (pathname.endsWith('/relation')) data = { following_count: 12, follower_count: 36 }
+    if (pathname.endsWith('/feed')) data = { items }
+    if (pathname.endsWith('/clip-play-events')) events.push(route.request().postDataJSON())
+    if (pathname.endsWith('/collection')) data = { items: items.filter(clip => clip.title.includes(searchParams.get('q') || '')) }
+    if (pathname.endsWith('/messages')) data = { items: [{ id: 1, actor_id: 19, kind: 'LIKE', target_id: 31, title: '新的点赞', read: true }] }
+    return route.fulfill({ json: { code: 0, data } })
+  })
+  const capture = async name => {
+    await page.waitForFunction(() => [...document.images].every(i => i.complete))
+    await page.mouse.move(0, 0)
+    await page.waitForTimeout(240)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+    await page.screenshot({ path: 'previews/' + name + '-' + width + '.jpg', quality: 90, type: 'jpeg' })
+  }
+  await page.goto('http://127.0.0.1:15173/me')
+  await page.locator('.pf-library').getByText('收藏').click()
+  await page.locator('.pf-profile-clip').nth(2).waitFor()
+  await capture('library')
+  await page.getByRole('button', { name: '搜索作品', exact: true }).click()
+  await page.fill('.pf-find input', '星湖')
+  await page.click('.pf-find button')
+  await page.click('.pf-profile-clip')
+  await page.fill('#pf-comment-input', '晚风')
+  await page.goBack()
+  await page.click('.pf-profile-clip')
+  assert.equal(await page.inputValue('#pf-comment-input'), '晚风')
+  await page.fill('#pf-comment-input', '')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.pf-find')
+  await page.click('[data-tab="messages"]')
+  await page.click('.pf-message:not(.pf-message-skeleton)')
+  await page.waitForSelector('.pf-sheet video')
+  await page.selectOption('.pf-speed', '2')
+  await page.getByText('沉浸', { exact: true }).click()
+  assert.equal(await page.locator('.pf-sheet-info').isVisible(), false)
+  await page.getByText('显示详情', { exact: true }).click()
+  await capture('watch')
+  await page.getByText('连播', { exact: true }).click()
+  await page.waitForURL('**/clip/30?**')
+  await page.waitForFunction(() => document.querySelector('.pf-sheet video')?.currentTime > 0)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.pf-inbox')
+  const played = events.filter(e => e.clip_id === 31).map(e => e.event_type)
+  assert.equal(played.filter(e => e === 'play').length, 1)
+  assert.equal(played.filter(e => e === 'complete').length, 1)
+  assert.ok(!played.includes('skip'))
+  assert.deepEqual(errors, [])
+  await page.close()
+  console.log('PASS library, search, draft, read notification, cinema, speed, continuous playback at', width)
 }
 
 async function run() {
@@ -263,6 +339,7 @@ async function run() {
   let browser
   try {
     browser = await chromium.launch({ channel: 'chrome' })
+    for (const width of [390, 1440]) await checkLibrary(browser, width)
     for (const width of [390, 1440]) await checkSessionAndComments(browser, width)
     for (const width of [1440, 390, 320, 768]) await check(browser, width)
     const cover = await browser.newPage({ viewport: { width: 1680, height: 658 } })
