@@ -2,7 +2,7 @@ import http from 'node:http'
 import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const usage = `Usage: node scripts/bench-feed.mjs [--port=18090] [--stages=30:5,60:10]
+const usage = `Usage: node scripts/bench-feed.mjs [--port=18090] [--metrics-port=18090] [--stages=30:5,60:10]
 Use --expect-ids=3,2,1 to require an exact ordered page on a fixed dataset.
 Read-only Latest Feed load test on 127.0.0.1. Each stage is QPS:seconds.
 Use --concurrency=100:10,500:10,1000:10 instead of --stages for clients:seconds.`
@@ -14,7 +14,7 @@ if (process.argv.length === 3 && process.argv[2] === '--help') {
 const options = { port: process.env.API_PORT ?? '8090', stages: '30:5,60:10' }
 const seen = new Set()
 for (const arg of process.argv.slice(2)) {
-  const match = /^--(port|stages|concurrency|expect-ids)=(.+)$/.exec(arg)
+  const match = /^--(port|metrics-port|stages|concurrency|expect-ids)=(.+)$/.exec(arg)
   if (!match || seen.has(match[1])) {
     console.error(usage)
     process.exit(2)
@@ -31,6 +31,7 @@ if (expected && (expected.length > 20 || new Set(expected).size !== expected.len
 }
 
 const port = Number(options.port)
+const metricsPort = Number(options['metrics-port'] ?? options.port)
 const closed = seen.has('concurrency')
 const stages = (options.concurrency ?? options.stages).split(',').map(stage => {
   const m = /^(\d+):(\d+)$/.exec(stage)
@@ -41,6 +42,7 @@ function validStage({ clients, qps, seconds }) {
   return load >= 1 && load <= (closed ? 1000 : 250) && seconds >= 1 && seconds <= 60
 }
 if (!/^\d+$/.test(options.port) || port < 1 || port > 65535 ||
+    !/^\d+$/.test(options['metrics-port'] ?? options.port) || metricsPort < 1 || metricsPort > 65535 ||
     (closed && seen.has('stages')) || stages.length > 6 || !stages.every(validStage)) {
   console.error('Use port 1–65535 and at most six stages of 1–250 QPS or 1–1000 clients for 1–60 seconds.')
   process.exit(2)
@@ -53,7 +55,7 @@ const maxInflight = closed ? Math.max(...stages.map(s => s.clients)) : 16
 const agent = new http.Agent({ keepAlive: true, maxSockets: maxInflight })
 const round = n => Math.round(n * 100) / 100
 
-function request(pathname) {
+function request(pathname, requestPort = port) {
   return new Promise(resolve => {
     const started = performance.now()
     let timeout
@@ -61,7 +63,7 @@ function request(pathname) {
       clearTimeout(timeout)
       resolve({ ...result, ms: performance.now() - started })
     }
-    const req = http.get({ hostname, port, path: pathname, agent }, res => {
+    const req = http.get({ hostname, port: requestPort, path: pathname, agent }, res => {
       let body = ''
       res.setEncoding('utf8')
       res.on('data', chunk => {
@@ -94,19 +96,65 @@ async function latest() {
   return { ...result, ok, status: !ok && result.status === 200 ? 'invalid_page' : result.status }
 }
 
-async function metrics() {
-  const { status, body } = await request('/metrics')
-  if (status !== 200) return null
-  const values = {}
+function histogramBuckets(body, metric, selector) {
+  const buckets = []
   for (const line of body.split('\n')) {
-    const cache = /^pulsefeed_feed_cache_events_total\{result="(hit|miss)"\}\s+(\S+)/.exec(line)
-    if (cache) values[cache[1]] = Number(cache[2])
-    if (line.startsWith('pulsefeed_feed_requests_total{') &&
-        line.includes('scene="latest"') && line.includes('result="ok"')) {
-      values.latestOK = Number(line.trim().split(/\s+/)[1])
+    if (!line.startsWith(metric + '_bucket{')) continue
+    const labels = line.slice(metric.length + 8, line.indexOf('}'))
+    if (!selector.every(([key, value]) => labels.includes(`${key}="${value}"`))) continue
+    const le = /(?:^|,)le="([^"]+)"/.exec(labels)?.[1]
+    const count = Number(line.slice(line.indexOf('}') + 1).trim())
+    if (le !== undefined && Number.isFinite(count)) {
+      buckets.push({ le: le === '+Inf' ? Infinity : Number(le), count })
     }
   }
-  return Object.keys(values).length ? values : null
+  return buckets.sort((a, b) => a.le - b.le)
+}
+
+function histogramQuantileMs(before, after, quantile) {
+  if (!before?.length || !after?.length) return null
+  const baseline = new Map(before.map(bucket => [bucket.le, bucket.count]))
+  const buckets = after.map(bucket => ({
+    le: bucket.le,
+    count: bucket.count - (baseline.get(bucket.le) ?? 0),
+  }))
+  if (buckets.some(bucket => bucket.count < 0)) return null
+  const total = buckets.find(bucket => bucket.le === Infinity)?.count
+  if (!Number.isFinite(total) || total <= 0) return null
+  const target = total * quantile
+  let previousBound = 0
+  let previousCount = 0
+  for (const bucket of buckets) {
+    if (bucket.count >= target) {
+      if (bucket.le === Infinity) return previousBound * 1000
+      const inBucket = bucket.count - previousCount
+      if (inBucket <= 0) return bucket.le * 1000
+      const fraction = Math.max(0, Math.min(1, (target - previousCount) / inBucket))
+      return round((previousBound + (bucket.le - previousBound) * fraction) * 1000)
+    }
+    previousBound = bucket.le
+    previousCount = bucket.count
+  }
+  return null
+}
+
+async function metrics() {
+  const { status, body } = await request('/metrics', metricsPort)
+  if (status !== 200) return null
+  const counters = {}
+  for (const line of body.split('\n')) {
+    const cache = /^pulsefeed_feed_cache_events_total\{result="(hit|miss)"\}\s+(\S+)/.exec(line)
+    if (cache) counters[cache[1]] = Number(cache[2])
+    if (line.startsWith('pulsefeed_feed_requests_total{') &&
+        line.includes('scene="latest"') && line.includes('result="ok"')) {
+      counters.latestOK = Number(line.trim().split(/\s+/)[1])
+    }
+  }
+  return {
+    counters,
+    feedBuckets: histogramBuckets(body, 'pulsefeed_feed_request_duration_seconds', [['scene', 'latest']]),
+    httpBuckets: histogramBuckets(body, 'pulsefeed_http_request_duration_seconds', [['method', 'GET'], ['status', '200']]),
+  }
 }
 
 async function stage({ qps, clients, seconds }) {
@@ -153,12 +201,19 @@ async function stage({ qps, clients, seconds }) {
   const after = await metrics()
   const metricsDelta = {}
   if (before && after) {
-    for (const [key, value] of Object.entries(after)) {
-      if (Number.isFinite(value) && Number.isFinite(before[key]) && value >= before[key]) {
-        metricsDelta[key] = value - before[key]
+    for (const [key, value] of Object.entries(after.counters)) {
+      const previous = before.counters[key]
+      if (Number.isFinite(value) && Number.isFinite(previous) && value >= previous) {
+        metricsDelta[key] = value - previous
       }
     }
   }
+  const serverLatency = before && after ? {
+    feedP95ms: histogramQuantileMs(before.feedBuckets, after.feedBuckets, 0.95),
+    feedP99ms: histogramQuantileMs(before.feedBuckets, after.feedBuckets, 0.99),
+    httpP95ms: histogramQuantileMs(before.httpBuckets, after.httpBuckets, 0.95),
+    httpP99ms: histogramQuantileMs(before.httpBuckets, after.httpBuckets, 0.99),
+  } : null
   samples.sort((a, b) => a - b)
   const percentile = p => samples.length ? round(samples[Math.ceil(samples.length * p) - 1]) : null
   const actualSeconds = failed >= failuresLimit ? elapsed : Math.max(elapsed, seconds)
@@ -168,6 +223,9 @@ async function stage({ qps, clients, seconds }) {
     peakInflight, actualQps: round(sent / actualSeconds),
     errorRatePercent: sent ? round(100 * failed / sent) : null, outcomes,
     p50ms: percentile(0.50), p95ms: percentile(0.95), p99ms: percentile(0.99),
+    // Client percentiles include the HTTP path; server percentiles come from API histograms.
+    // Feed measures application-service time, while HTTP also includes handler/middleware work.
+    serverLatency: serverLatency && Object.values(serverLatency).some(Number.isFinite) ? serverLatency : null,
     metricsDelta: Object.keys(metricsDelta).length ? metricsDelta : null,
   }
 }
@@ -185,7 +243,7 @@ try {
     if (runs.length < stages.length) await sleep(2000)
   }
   console.log(JSON.stringify({
-    origin, path, expectedIds: expected, node: process.version, platform: process.platform, warmupRequests: 10,
+    origin, metricsOrigin: `http://${hostname}:${metricsPort}`, path, expectedIds: expected, node: process.version, platform: process.platform, warmupRequests: 10,
     notes: 'Repeated first-page reads; percentiles include successful HTTP requests only. Prometheus counters can include other traffic.',
     runs,
   }, null, 2))

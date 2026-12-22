@@ -34,9 +34,11 @@ Nginx 每个进程最多保留 32 条空闲 API 连接。Feed 仍逐请求读取
 在隔离环境中启动 API、Worker、Web、MySQL、Redis 与 RabbitMQ，先导入可读作品。完整监控需启用 Compose 的 monitoring profile。以下端口对应默认配置，脚本只访问回环地址。
 
 ```sh
-node scripts/bench-feed.mjs --port=8088 --concurrency=100:5,500:5,1000:10
+node scripts/bench-feed.mjs --port=8088 --metrics-port=8090 --concurrency=100:5,500:5,1000:10
 node scripts/soak-feed.mjs 8088 8090 60 > soak.jsonl
 ```
+
+压测脚本的 `--port` 是被测入口，`--metrics-port` 是 API 的 Prometheus 指标端口。经 Nginx 压测时应分别指向 Web 端口与 API 端口；直连 API 时两者可相同或省略 `--metrics-port`。每档结果同时包含客户端 P50/P95/P99、Feed 应用服务耗时 P95/P99，以及 API HTTP 耗时 P95/P99。Feed 直方图覆盖应用服务调用，HTTP 直方图覆盖该 API 实例的全部 GET 200 请求；隔离压测时可用于对照，但 HTTP 直方图不是按路由拆分的，因此混入其他 GET 流量时不能当作单独的 Feed HTTP 延迟。直方图分位数由 Prometheus 累积桶增量估算，精度受桶边界限制。
 
 第二个命令按分钟调用基准脚本，首个端口负责 Web 请求，第二个端口采集 API 指标。每分钟先预热 10 次，再按 60 QPS 读取 60 秒。每行 JSON 对应一个采样点，首行为初值。出现请求失败、API 初始化时间变化或 CPU 累计值回退会提前终止。跳过发压计划也会使退出码非零。虚拟机内核估算的启动时间可能漂移，因此使用注册指标时固定的时间戳。
 
