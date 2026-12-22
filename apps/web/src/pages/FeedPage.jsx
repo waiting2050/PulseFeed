@@ -1,3 +1,4 @@
+import { subscribeFollow, updateFollow } from '../lib/follow.js'
 // FeedPage.jsx 组织场景切换、栅格、骨架屏、空态/错误态、分页与详情弹层。
 // 场景与详情都由 URL 驱动：/feed?scene=hot 直达场景，/clip/:clipId?from=... 直达详情弹层。
 // 各场景的时间线进度（items/cursor/hasMore）持久化到 sessionStorage：重新进入、刷新或
@@ -183,11 +184,25 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   useLayoutEffect(() => {
     if (itemsScene !== scene || loadingFirst) return
     window.scrollTo(0, restoreY.current)
-    const remember = () => { restoreY.current = window.scrollY }
+    let leaving = false
+    let frame = 0
+    const remember = () => {
+      if (!leaving && !document.hidden) restoreY.current = window.scrollY
+    }
     const persist = () => saveFeedOffset(feedOwner, scene, restoreY.current)
     window.addEventListener('scroll', remember, { passive: true })
+    // 卸载时卡片高度可能缩小，浏览器自动修正的坐标不代表用户最后看到的位置。
+    const capture = () => {
+      remember()
+      leaving = true
+      // 如果其他组件取消了导航，下一帧继续记录。
+      frame = window.requestAnimationFrame(() => { leaving = false })
+    }
+    window.addEventListener('beforeunload', capture)
     window.addEventListener('pagehide', persist)
     return () => {
+      window.cancelAnimationFrame(frame)
+      window.removeEventListener('beforeunload', capture)
       window.removeEventListener('scroll', remember)
       window.removeEventListener('pagehide', persist)
       persist()
@@ -250,21 +265,27 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     setDeepItem((prev) => apply(prev))
   }, [])
 
+  useEffect(() => subscribeFollow((owner, creatorId, following) => {
+    if (owner !== feedOwner) return
+    patchCreator(creatorId, following)
+    if (sceneRef.current === 'following') loadFirstPage('following')
+  }), [feedOwner, patchCreator, loadFirstPage])
+
+  const followingPending = useRef(new Set())
   async function toggleFollow(item) {
     const creator = item.creator
     if (!creator || !creator.user_id) return
     if (creator.user_id === Number(me && me.user_id)) return
     const next = !creator.following
-    patchCreator(creator.user_id, next)
+    if (followingPending.current.has(creator.user_id)) return
+    followingPending.current.add(creator.user_id)
     setActionError('')
     try {
-      const data = await api.follow(creator.user_id, next)
-      patchCreator(creator.user_id, data.following)
-      // 关注流的可见性由关注关系驱动：关系变化后重新拉取首页，避免缓存里的旧集合。
-      if (sceneRef.current === 'following') loadFirstPage('following')
+      await updateFollow(feedOwner, creator.user_id, next)
     } catch (err) {
-      patchCreator(creator.user_id, creator.following)
       setActionError(err.message)
+    } finally {
+      followingPending.current.delete(creator.user_id)
     }
   }
 
@@ -423,6 +444,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
             <ClipCard
               key={item.request_id + ':' + item.clip_id}
               rank={scene === 'hot' ? index + 1 : undefined}
+              priority={index === 0}
               featured={wide && index === 0 && Boolean(item.cover_url || item.video_url)}
               item={item}
               scene={scene}

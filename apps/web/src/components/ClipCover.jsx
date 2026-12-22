@@ -19,7 +19,7 @@ function hashOf(value) {
   return hash
 }
 
-export default function ClipCover({ clipId, title, coverUrl, className = '', children }) {
+export default function ClipCover({ clipId, title, coverUrl, priority = false, className = '', children }) {
   const [broken, setBroken] = useState(false)
   const gradient = GRADIENTS[hashOf(clipId) % GRADIENTS.length]
 
@@ -29,7 +29,8 @@ export default function ClipCover({ clipId, title, coverUrl, className = '', chi
         <img
           src={coverUrl}
           alt={`${title} 封面`}
-          loading="lazy"
+          loading={priority ? 'eager' : 'lazy'}
+          fetchpriority={priority ? 'high' : 'auto'}
           decoding="async"
           onError={() => setBroken(true)}
         />

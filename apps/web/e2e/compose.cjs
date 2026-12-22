@@ -3,6 +3,40 @@ const { chromium } = require('playwright-core')
 const assert = require('node:assert/strict')
 const { readFileSync } = require('node:fs')
 
+async function checkDiscussion(page, clipId, width) {
+  const rootText = '这段星空是在哪里拍的？' + width
+  const replyText = '在湖边拍摄。' + width
+  const sheet = page.locator('.pf-sheet')
+  const root = sheet.locator('.pf-comment-scroll > ul > li').filter({ hasText: rootText })
+  const reply = root.locator('.pf-comment-thread').getByText(replyText, { exact: true })
+  async function send(content) {
+    await sheet.locator('#pf-comment-input').fill(content)
+    const pending = page.waitForResponse(r =>
+      r.url().endsWith('/api/clips/' + clipId + '/comments') && r.request().method() === 'POST')
+    await sheet.locator('.pf-comment-form button').click()
+    const result = await pending
+    assert.equal(result.status(), 201)
+    const { data } = await result.json()
+    assert.equal(data.content, content)
+    return data
+  }
+  const created = await send(rootText)
+  assert.ok(created.id)
+  await root.getByRole('button', { name: '回复', exact: true }).click()
+  const response = await send(replyText)
+  assert.equal(response.root_comment_id, created.id)
+  assert.equal(response.reply_to_comment_id, created.id)
+  await reply.waitFor()
+  // Reload to verify the stored relationship, independent of local additions.
+  await page.reload()
+  await root.getByRole('button', { name: '展开回复' }).click()
+  await reply.waitFor()
+  assert.equal(await root.count(), 1)
+  assert.equal(await reply.count(), 1)
+  await sheet.getByRole('button', { name: '关闭详情' }).click()
+  console.log('PASS real comment, reply and reload at', width)
+}
+
 async function exercise(browser, width) {
   const { id, password, done } = JSON.parse(readFileSync('.pulsefeed-demo-8090.json', 'utf8'))
   const page = await browser.newPage({ viewport: { width, height: 844 }, hasTouch: width < 600 })
@@ -46,6 +80,8 @@ async function exercise(browser, width) {
   assert.equal(savedClip.saved, false)
   assert.equal(savedClip.save_count, 0)
   assert.equal(await save.getAttribute('aria-pressed'), 'false')
+  await clip.locator('.pf-card-title-btn').click()
+  await checkDiscussion(page, done.moon, width)
   // Publish last, after both widths have verified the same three seeded clips.
   if (width === 390) {
     await page.goto('http://127.0.0.1:8088/publish')

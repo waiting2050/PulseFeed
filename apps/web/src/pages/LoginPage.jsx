@@ -1,21 +1,44 @@
 // LoginPage.jsx 提供登录/注册视图：左侧品牌舞台 + 右侧表单卡，窄屏收为单列。
-import React from 'react'
+import React, { useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import Spinner from '../components/Spinner.jsx'
 
-export default function LoginPage({
-  mode,
-  onMode,
-  account,
-  onAccount,
-  password,
-  onPassword,
-  nickname,
-  onNickname,
-  authError,
-  busy,
-  onSubmit,
-}) {
+import { api } from '../lib/api.js'
+
+export default function LoginPage({ onSuccess }) {
+  const [mode, setMode] = useState('login')
+  const [account, onAccount] = useState('')
+  const [password, onPassword] = useState('')
+  const [nickname, onNickname] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  function onMode(next) {
+    if (busy || mode === next) return
+    setMode(next)
+    onPassword('')
+    setAuthError('')
+  }
+
+  async function onSubmit(event) {
+    event.preventDefault()
+    setAuthError('')
+    setBusy(true)
+    try {
+      if (mode === 'register') {
+        await api.register({ account, password, nickname })
+      }
+      const data = await api.login({ account, password })
+      const nextToken = (data && data.access_token) || ''
+      if (!nextToken) throw new Error('登录响应缺少 access_token')
+      onSuccess()
+    } catch (err) {
+      setAuthError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <main className="pf-login">
       <div className="pf-login-wrap">

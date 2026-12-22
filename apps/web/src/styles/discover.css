@@ -126,3 +126,32 @@
   .pf-card[data-spotlight] .pf-act svg { width: 20px; height: 20px; }
   .pf-feed-page .pf-card[data-spotlight] .pf-actions { max-width: 150px; }
 }
+
+.pf-more-comments { display: grid; justify-items: center; gap: 6px; margin: 12px 0; }
+.pf-more-comments [role=alert] { color: #ffa5b5; overflow-wrap: anywhere; }
+.pf-more-comments .pf-comment-action {
+  min-height: 40px; padding: 8px 20px; border-radius: 20px;
+  color: inherit; background: var(--surface-3); transition: background-color .15s;
+}
+.pf-more-comments button:hover { background: #393945; }
+.pf-comment-section button:focus-visible { outline: 2px solid #ff829c; outline-offset: 2px; }
+.pf-comment-text { overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .pf-comment-item .pf-comment-action { min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pf-more-comments .pf-comment-action { transition: none; }
+}
+
+.pf-feed-page .pf-empty {
+  border-style: solid;
+  border-color: var(--line);
+  padding: clamp(36px, 8vh, 88px) 20px;
+}
+.pf-feed-page .pf-empty-icon {
+  border-radius: 50%;
+  color: var(--brand-hover);
+  background: rgba(254, 44, 85, .09);
+}
+.pf-feed-page .pf-empty p { max-width: 32em; margin-inline: auto; line-height: 1.65; }
+.pf-feed-page .pf-empty .pf-primary-btn { min-height: 44px; padding-inline: 24px; }

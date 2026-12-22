@@ -219,7 +219,7 @@ span.pf-avatar { background: linear-gradient(135deg,#473758,#813d54); color: whi
 }
 
 @media (max-width: 999px) {
-  .pf-sheet-media { touch-action: pan-x pinch-zoom; }
+  .pf-sheet-media[data-swipe] { touch-action: pan-x pinch-zoom; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .pf-feed-page .pf-empty, .pf-sheet-media .pf-cover { animation: pf-reveal 180ms ease-out; }

@@ -69,6 +69,7 @@ async function check(browser, width) {
   await page.evaluate(() => document.fonts.ready)
   assert.equal(await page.locator('.pf-card').count(), items.length)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  assert.equal(await lead.locator('.pf-cover > img').getAttribute('fetchpriority'), 'high')
   const play = lead.locator('.pf-player-center')
   await play.click({ trial: true })
   const like = lead.locator('[data-kind=like]')
@@ -116,7 +117,10 @@ async function check(browser, width) {
   assert.equal(await page.locator('.pf-card').count(), 103)
   await page.keyboard.press('Escape')
   await page.locator('.pf-sheet').waitFor({ state: 'hidden' })
-  const y = await page.evaluate(() => scrollY)
+  // 弹层解锁滚动后等待浏览器完成布局与滚动锚点调整，再记录用户看到的位置。
+  const y = await page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(scrollY)))
+  }))
   assert.ok(y > 1000)
   await page.reload()
   await page.waitForFunction(y => Math.abs(window.scrollY - y) < 3, y)
@@ -188,6 +192,70 @@ async function check(browser, width) {
   console.log('PASS discovery, layout persistence, like, play, next and close at', width)
 }
 
+async function checkSessionAndComments(browser, width) {
+  const page = await browser.newPage({ viewport: { width, height: 844 } })
+  page.setDefaultTimeout(6000)
+  let attempts = 0
+  let following = true
+  const comments = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, user_id: 20, content: '留言 ' + (i + 1) }))
+  await page.route('**/api/**', async route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    let data = {}
+    if (pathname === '/api/sessions') data = { access_token: 'test.eyJzdWIiOiI5MDAifQ.test' }
+    if (pathname.endsWith('/users/me')) data = { user_id: 900 }
+    if (pathname.endsWith('/following/10')) {
+      following = false
+      data = { following }
+    }
+    if (pathname.endsWith('/feed')) {
+      const clip = { ...items[0], creator: { ...items[0].creator, following }, video_url: '', cover_url: '', comment_count: 24 }
+      data = { items: searchParams.get('scene') === 'following' && !following ? [] : [clip] }
+    }
+    if (pathname.endsWith('/comments') && route.request().method() === 'POST') {
+      data = { id: 25, user_id: 900, content: route.request().postDataJSON().content, comment_count: 25 }
+    } else if (pathname.endsWith('/comments')) {
+      if (searchParams.get('cursor') === 'more') {
+        if (++attempts === 1) return route.fulfill({ status: 503, json: { code: 503, message: '稍后重试' } })
+        data = { items: comments.slice(19), has_more: false }
+      } else data = { items: comments.slice(0, 20), has_more: true, next_cursor: 'more' }
+    }
+    await route.fulfill({ json: { code: 0, data } })
+  })
+  await page.goto('http://127.0.0.1:15173/login')
+  await page.fill('#pf-account', 'viewer')
+  await page.fill('#pf-password', 'test-only')
+  await page.click('.pf-login-submit')
+  await page.getByRole('tab', { name: '关注' }).click()
+  await page.waitForFunction(() => sessionStorage.getItem('pulsefeed.feed.v2.900.following'))
+  await page.getByRole('tab', { name: '最新' }).click()
+  await page.click('.pf-card .pf-follow-btn')
+  await page.waitForSelector('.pf-card .pf-follow-btn[aria-pressed=false]')
+  await page.getByRole('tab', { name: '关注' }).click()
+  await page.waitForSelector('.pf-empty')
+  await page.waitForFunction(() => document.querySelector('.pf-empty')?.getAnimations().length === 0)
+  await page.screenshot({ path: 'previews/empty-' + width + '.jpg', type: 'jpeg', quality: 89 })
+  await page.getByRole('tab', { name: '最新' }).click()
+  await page.click('.pf-card-title-btn')
+  await page.fill('#pf-comment-input', '未发草稿')
+  page.once('dialog', dialog => dialog.dismiss())
+  await page.keyboard.press('Escape')
+  await page.getByText('更多评论', { exact: true }).click()
+  await page.locator('.pf-more-comments button').filter({ hasText: '重试' }).click()
+  await page.locator('.pf-comment-item').nth(23).waitFor({ state: 'attached' })
+  assert.equal(await page.locator('.pf-comment-item').count(), 24)
+  assert.equal(await page.inputValue('#pf-comment-input'), '未发草稿')
+  await page.click('.pf-comment-form button')
+  await page.locator('.pf-comment-text').filter({ hasText: '未发草稿' }).waitFor({ state: 'attached' })
+  assert.equal(await page.inputValue('#pf-comment-input'), '')
+  assert.equal(await page.locator('.pf-comment-item').count(), 25)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '退出登录' }).click()
+  assert.equal(await page.inputValue('#pf-password'), '')
+  assert.equal(await page.inputValue('#pf-account'), '')
+  await page.close()
+  console.log('PASS logout, following, draft, comment pagination and retry at', width)
+}
+
 async function run() {
   mkdirSync('previews', { recursive: true })
   const { preview } = await import('vite')
@@ -195,6 +263,7 @@ async function run() {
   let browser
   try {
     browser = await chromium.launch({ channel: 'chrome' })
+    for (const width of [390, 1440]) await checkSessionAndComments(browser, width)
     for (const width of [1440, 390, 320, 768]) await check(browser, width)
     const cover = await browser.newPage({ viewport: { width: 1680, height: 658 } })
     await cover.goto(require('node:url').pathToFileURL(resolve('e2e/cover.html')).href)

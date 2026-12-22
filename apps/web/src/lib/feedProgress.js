@@ -150,3 +150,19 @@ export function saveFeedProgress(owner, scene, { items, cursor, hasMore }) {
     // 存储不可写或超配额：保持内存态可用，下次进入按首屏处理。
   }
 }
+
+// 关注列表的成员会变化，其他频道只更新作者状态，保留分页和滚动位置。
+export function syncFollowProgress(owner, creatorId, following) {
+  clearFeedProgress(owner, 'following')
+  for (const scene of ['latest', 'hot', 'for-you']) {
+    const page = loadFeedProgress(owner, scene)
+    if (!page) continue
+    let changed = false
+    for (const item of page.items) {
+      if (item.creator?.user_id !== creatorId) continue
+      item.creator.following = following
+      changed = true
+    }
+    if (changed) saveFeedProgress(owner, scene, page)
+  }
+}

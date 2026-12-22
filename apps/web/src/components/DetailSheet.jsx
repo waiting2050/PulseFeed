@@ -54,7 +54,9 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   // 评论幂等键按「一次提交意图」复用：内容不变的重试沿用同一个 key，成功后清空。
   const commentKeyRef = useRef({ key: '', content: '' })
 
-  const comments = useApi(() => api.comments(item.clip_id, { limit: 20 }), [item.clip_id])
+  const comments = useComments(item.clip_id)
+  const guard = useRef(null)
+  guard.current = () => !submitting && (!draft.trim() || window.confirm('离开将丢弃未发送的评论，继续吗？'))
 
   const [waiting, setWaiting] = useState(false)
   const atEnd = index === total - 1
@@ -112,7 +114,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
     function handleKey(event) {
       if (event.key === 'Escape') {
         event.preventDefault()
-        onClose()
+        if (guard.current()) onClose()
         return
       }
       if (event.key !== 'Tab' || !dialogRef.current) return
@@ -182,7 +184,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
   }
 
   return (
-    <div className="pf-sheet-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+    <div className="pf-sheet-backdrop" onMouseDown={(event) => event.target === event.currentTarget && guard.current() && onClose()}>
       <div
         ref={dialogRef}
           tabIndex={-1}
@@ -209,13 +211,13 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
               ))}
             </div>
           )}
-          <button type="button" className="pf-icon-btn" onClick={onClose} aria-label="关闭详情">
+          <button type="button" className="pf-icon-btn" onClick={() => guard.current() && onClose()} aria-label="关闭详情">
             <Icon name="close" size={20} />
           </button>
         </div>
 
         <div className="pf-sheet-body">
-          <div className="pf-sheet-media"
+          <div className="pf-sheet-media" data-swipe={index >= 0 && (total > 1 || Boolean(canContinue)) || undefined}
             onTouchStart={beginSwipe}
             onTouchCancel={() => { touchStart.current = null }}
             onTouchEnd={endSwipe}
@@ -261,7 +263,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
                 <button
                   type="button"
                   className="pf-creator-name pf-creator-link"
-                  onClick={() => onCreator(creatorId)}
+                  onClick={() => guard.current() && onCreator(creatorId)}
                   aria-label={`查看作者主页：${creatorName}`}
                 >
                   {creatorName}
@@ -364,6 +366,7 @@ export default function DetailSheet({ item, onClose, onLike, onSave, onCommentAd
                     ))}
                   </ul>
                 ) : null}
+                <MoreComments page={comments} label="更多评论" />
               </div>
 
               {replyTarget ? (
@@ -439,24 +442,7 @@ function CommentBody({ comment, onReply, disabled }) {
 }
 
 function CommentReplies({ clipId, rootId, onReply, disabled }) {
-  const replies = useApi(() => api.comments(clipId, { rootCommentId: rootId }), [clipId, rootId])
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [moreError, setMoreError] = useState('')
-
-  async function loadMore() {
-    if (loadingMore || !replies.data?.next_cursor) return
-    setLoadingMore(true)
-    setMoreError('')
-    try {
-      const page = await api.comments(clipId, { rootCommentId: rootId, cursor: replies.data.next_cursor })
-      replies.setData((prev) => ({ ...page, items: mergeComments(prev.items, page.items) }))
-    } catch (err) {
-      setMoreError(err.message)
-    } finally {
-      setLoadingMore(false)
-    }
-  }
-
+  const replies = useComments(clipId, rootId)
   return (
     <div className="pf-comment-thread">
       {replies.loading ? <p className="pf-comment-empty" role="status">回复加载中…</p> : null}
@@ -475,12 +461,41 @@ function CommentReplies({ clipId, rootId, onReply, disabled }) {
           ))}
         </ul>
       ) : null}
-      {replies.data?.has_more ? (
-        <button type="button" className="pf-comment-action" disabled={loadingMore} onClick={loadMore}>
-          {loadingMore ? '加载中…' : '更多回复'}
-        </button>
-      ) : null}
-      {moreError ? <p className="pf-note error" role="alert">{moreError}</p> : null}
+      <MoreComments page={replies} label="更多回复" />
+    </div>
+  )
+}
+
+function useComments(clipId, rootId) {
+  const comments = useApi(() => api.comments(clipId, { rootCommentId: rootId }), [clipId, rootId])
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState('')
+
+  async function loadMore() {
+    if (loadingMore || !comments.data?.next_cursor) return
+    setLoadingMore(true)
+    setMoreError('')
+    try {
+      const page = await api.comments(clipId, { rootCommentId: rootId, cursor: comments.data.next_cursor })
+      comments.setData((prev) => ({ ...page, items: mergeComments(prev.items, page.items) }))
+    } catch (err) {
+      setMoreError(err.message)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  return { ...comments, loadingMore, moreError, loadMore }
+}
+
+function MoreComments({ page, label }) {
+  if (!page.data?.has_more || !page.data.next_cursor) return null
+  return (
+    <div className="pf-more-comments">
+      {page.moreError && <span role="alert">{page.moreError}</span>}
+      <button type="button" className="pf-comment-action" disabled={page.loadingMore} onClick={page.loadMore}>
+        {page.loadingMore ? '加载中…' : page.moreError ? '重试' : label}
+      </button>
     </div>
   )
 }
