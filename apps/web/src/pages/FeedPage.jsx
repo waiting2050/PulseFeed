@@ -1,3 +1,5 @@
+import { libraryKey, readLibrary } from '../lib/library.js'
+import { recall } from '../lib/reading.js'
 import { subscribeFollow, updateFollow } from '../lib/follow.js'
 // FeedPage.jsx 组织场景切换、栅格、骨架屏、空态/错误态、分页与详情弹层。
 // 场景与详情都由 URL 驱动：/feed?scene=hot 直达场景，/clip/:clipId?from=... 直达详情弹层。
@@ -73,6 +75,8 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const scene = clipId ? (from ? from.scene : DEFAULT_SCENE) : readScene(location.search)
   const backPath = from ? from.path : `/feed?scene=${scene}`
 
+  const [library] = useState(() => clipId && location.state?.feedOwner === feedOwner && location.state.key
+    ? recall(libraryKey(feedOwner, location.state.key)) : null)
   const [continuous, setContinuous] = useState(false)
   const [cinema, setCinema] = useState(false)
   useEffect(() => {
@@ -143,6 +147,14 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
   // 进入/切换场景：优先恢复该场景的持久化进度，恢复成功就不再请求第一页。
   useLayoutEffect(() => {
+    if (library) {
+      const { page } = library
+      setItems(page.items.map(item => ({ ...item, request_id: requestIdRef.current })))
+      setCursor(page.next_cursor || '')
+      setHasMore(Boolean(page.has_more && page.next_cursor))
+      setLoadingFirst(false)
+      return
+    }
     sceneRef.current = scene
     prefetchedLength.current = 0
     setPageFailed(false)
@@ -171,7 +183,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   }, [scene, loadFirstPage])
 
   useLayoutEffect(() => {
-    if (itemsScene !== scene || loadingFirst) return
+    if (library || itemsScene !== scene || loadingFirst) return
     window.scrollTo(0, restoreY.current)
     let leaving = false
     let frame = 0
@@ -214,6 +226,10 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
   // 进度落盘：只写当前场景自己的列表，空列表不写（首屏已单独清理）。
   useEffect(() => {
+    if (library) {
+      if (!actions.busy() && items.length) library.page = { items, next_cursor: cursor, has_more: hasMore }
+      return
+    }
     if (itemsScene !== scene || items.length === 0) return
     if (actions.busy()) {
       // Do not restore an optimistic count after a reload.
@@ -224,21 +240,20 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   }, [actions, feedOwner, scene, itemsScene, items, cursor, hasMore])
 
   // 首屏（含恢复出来的列表）就绪后再预热预加载队列；失败静默，场景切换或离开页面时自动取消。
-  const firstPageReady = items.length > 0 && !loadingFirst && !firstError
+  const firstPageReady = !library && items.length > 0 && !loadingFirst && !firstError
   useMediaPrefetch(firstPageReady, [scene, firstPageReady])
 
   // 列表变化但仍缺同一个作品时，保留在途请求；只在目标变化时丢弃响应。
   const activeIndex = clipId ? items.findIndex(item => String(item.clip_id) === clipId) : -1
-  // Collection order belongs to the originating page, independent of the latest feed.
-  const queue = location.state?.feedOwner === feedOwner && Array.isArray(location.state.queue)
-    ? location.state.queue : null
-  const position = queue ? queue.findIndex(id => String(id) === clipId) : activeIndex
-  const missingId = activeIndex < 0 ? clipId : null
+  // Profile rows need the full detail DTO for counts and viewer state.
+  const profileRow = library?.source.kind === 'posts'
+  const missingId = profileRow || activeIndex < 0 ? clipId : null
   useEffect(() => {
     setDeepItem(null)
     setDeepError('')
     if (!missingId) return
     let alive = true
+    if (library && loadingFirst) return
     api.getClip(missingId)
       .then(data => {
         if (alive) setDeepItem({ ...data, request_id: newClientId('detail') })
@@ -247,7 +262,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         if (alive) setDeepError(err.message)
       })
     return () => { alive = false }
-  }, [missingId])
+  }, [missingId, library, library && loadingFirst])
 
   // patchCreator 同步更新同一作者的所有卡片与详情，关注态在当前列表内立即一致。
   const patchCreator = useCallback((creatorId, following) => {
@@ -312,7 +327,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     const requestId = newClientId('feed')
     try {
       const current = () => sceneRef.current === scene && firstSeqRef.current === seq
-      const next = await nextFeedPage({ scene, cursor, items, limit: PAGE_SIZE, fetchPage: api.feed, current })
+      const next = await nextFeedPage({ scene, cursor, items, limit: PAGE_SIZE, fetchPage: library ? ({ cursor }) => readLibrary(library.source, cursor) : api.feed, current })
       if (!next || !current()) return
       setItems(prev => prev.concat(next.items.map(item => ({ ...item, request_id: requestId }))))
       setCursor(next.next_cursor || '')
@@ -320,7 +335,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     } catch (err) {
       if (sceneRef.current !== scene || firstSeqRef.current !== seq) return
       // 服务端判定游标无效（400）说明持久化的进度已不可用：清掉坏数据回第一页，不把用户卡在错误态。
-      if (err instanceof ApiError && err.code === 400) {
+      if (!library && err instanceof ApiError && err.code === 400) {
         clearFeedProgress(feedOwner, scene)
         setItems([])
         setCursor('')
@@ -357,8 +372,9 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
   const closeDetail = useCallback(() => {
     setContinuous(false)
     setCinema(false)
-    navigate(backPath, { replace: true })
-  }, [navigate, backPath])
+    if (library) navigate(-1)
+    else navigate(backPath, { replace: true })
+  }, [navigate, backPath, library])
 
   const handleCommentAdded = useCallback(
     (id, count) => {
@@ -368,18 +384,18 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
     [feedOwner, patchItem],
   )
 
-  const activeItem = items[activeIndex] || (deepItem && String(deepItem.clip_id) === clipId ? deepItem : null)
+  const activeItem = (!profileRow && items[activeIndex]) || (deepItem && String(deepItem.clip_id) === clipId ? deepItem : null)
 
   // 距末尾两条时提前拉一页。整页重复或请求失败时，等用户主动重试。
   useEffect(() => {
-    if (queue || itemsScene !== scene || activeIndex < 0 || items.length - activeIndex > 3 ||
+    if (library || itemsScene !== scene || activeIndex < 0 || items.length - activeIndex > 3 ||
         prefetchedLength.current === items.length || !hasMore || loadingFirst || loadingMore) return
     void loadMore()
-  }, [queue, activeIndex, items.length, itemsScene, scene, hasMore, loadingFirst, loadingMore])
+  }, [library, activeIndex, items.length, itemsScene, scene, hasMore, loadingFirst, loadingMore])
 
   function stepDetail(direction) {
-    const nextId = queue ? queue[position + direction] : items[position + direction]?.clip_id
-    if (position < 0 || !nextId) return
+    const nextId = items[activeIndex + direction]?.clip_id
+    if (activeIndex < 0 || !nextId) return
     navigate(`/clip/${nextId}?from=${encodeURIComponent(backPath)}`, { replace: true, state: location.state })
   }
   const showSkeleton = loadingFirst && items.length === 0
@@ -388,7 +404,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
 
   return (
     <div className="pf-feed-page">
-      <header className="pf-feed-heading">
+      {!library && <header className="pf-feed-heading">
         <h1>发现</h1>
         <SceneTabs scenes={SCENES} scene={scene} onChange={handleScene} hint={SCENE_HINTS[scene]} />
         <button type="button" className="pf-layout-switch" aria-label="首条大图" aria-pressed={wide}
@@ -399,7 +415,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
           onClick={() => { clearFeedProgress(feedOwner, scene); loadFirstPage(scene) }}>
           <Icon name="refresh" size={18} /><span>{loadingFirst ? '刷新中…' : '刷新'}</span>
         </button>
-      </header>
+      </header>}
 
       <ErrorBanner message={firstError} onRetry={() => loadFirstPage(scene)} />
 
@@ -414,7 +430,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         />
       ) : null}
 
-      {showSkeleton ? (
+      {!library && showSkeleton ? (
         <section className="pf-grid" aria-busy="true" aria-label="内容加载中">
           {[0, 1, 2, 3, 4, 5].map((key) => (
             <SkeletonCard key={key} />
@@ -425,7 +441,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         </section>
       ) : null}
 
-      {showEmpty ? (
+      {!library && showEmpty ? (
         <EmptyState
           title={emptyTitle}
           description={emptyHint}
@@ -435,7 +451,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         />
       ) : null}
 
-      {items.length > 0 ? (
+      {!library && items.length > 0 ? (
         <section className="pf-grid" aria-label="内容列表">
           {items.map((item, index) => (
             <ClipCard
@@ -460,7 +476,7 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
         </section>
       ) : null}
 
-      {items.length > 0 ? (
+      {!library && items.length > 0 ? (
         <footer>
           {hasMore ? (
             <div className="pf-load-more">
@@ -484,11 +500,11 @@ export default function FeedPage({ onGoPublish, me, onOpenUser, feedOwner }) {
           cinema={cinema}
           setCinema={setCinema}
           feedOwner={feedOwner}
-          scene={!queue && activeIndex >= 0 ? scene : ''}
-          index={position}
-          total={queue?.length ?? items.length}
+          scene={!library && activeIndex >= 0 ? scene : ''}
+          index={activeIndex}
+          total={items.length}
           onStep={stepDetail}
-          onContinue={!queue && hasMore ? loadMore : null}
+          onContinue={hasMore ? loadMore : null}
           loadingMore={loadingMore}
           pageFailed={pageFailed}
           onClose={closeDetail}

@@ -20,6 +20,7 @@ type CommentListResult struct {
 
 // ActionChanged 是 interaction.action_changed 事件载荷，由 ActionWorker 消费落库。
 type ActionChanged struct {
+	ReceiptID      int64                     `json:"receipt_id,omitempty"`
 	Version        int64                     `json:"version,omitempty"`
 	UserID         int64                     `json:"user_id"`
 	ClipID         int64                     `json:"clip_id"`
@@ -211,7 +212,7 @@ func (s *Service) Unsave(ctx context.Context, userID, clipID int64, idempotencyK
 // Reserve the request before either path allocates a version. A replay must
 // never reach Redis, the worker, or notification side effects a second time.
 type actionReceipts interface {
-	BeginAction(context.Context, int64, dominteraction.ActionChange) (*dominteraction.ActionResult, error)
+	BeginAction(context.Context, int64, *dominteraction.ActionChange) (*dominteraction.ActionResult, error)
 	FinishAction(context.Context, dominteraction.ActionChange, *dominteraction.ActionResult) error
 }
 
@@ -239,7 +240,7 @@ func (s *Service) setAction(ctx context.Context, userID, clipID int64, actionTyp
 	receipts, keyed := s.repo.(actionReceipts)
 	keyed = keyed && idempotencyKey != ""
 	if keyed {
-		previous, err := receipts.BeginAction(ctx, clipID, change)
+		previous, err := receipts.BeginAction(ctx, clipID, &change)
 		if err != nil || previous != nil {
 			return previous, err
 		}
@@ -359,6 +360,7 @@ func (s *Service) tryAsyncAction(ctx context.Context, clipID int64, change *domi
 		return result, err
 	}
 	event := ActionChanged{
+		ReceiptID:      change.ReceiptID,
 		Version:        change.Version,
 		UserID:         userID,
 		ClipID:         clipID,

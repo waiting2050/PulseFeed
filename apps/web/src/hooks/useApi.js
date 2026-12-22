@@ -1,8 +1,8 @@
 // useApi.js 统一页面读取请求的加载、错误与重试状态，并丢弃过期响应。
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-export default function useApi(loader, deps = [], { immediate = true } = {}) {
-  const [data, setData] = useState(null)
+export default function useApi(loader, deps = [], { immediate = true, initialData = null } = {}) {
+  const [data, setData] = useState(initialData)
   const [loading, setLoading] = useState(immediate)
   const [error, setError] = useState('')
   const seqRef = useRef(0)

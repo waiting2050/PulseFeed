@@ -9,14 +9,14 @@ import (
 )
 
 type CollectionReader interface {
-	CollectionIDs(context.Context, int64, string, string, *domfeed.Cursor) ([]int64, *domfeed.Cursor, error)
+	CollectionIDs(context.Context, int64, string, string, *time.Time, *domfeed.Cursor) ([]int64, *domfeed.Cursor, error)
 }
 
 func WithCollections(r CollectionReader) Option {
 	return func(s *Service) { s.collections = r }
 }
 
-func (s *Service) Collection(ctx context.Context, viewer int64, kind, q, token string) ([]*domfeed.FeedEntry, string, error) {
+func (s *Service) Collection(ctx context.Context, viewer int64, kind, q, token string, days int) ([]*domfeed.FeedEntry, string, error) {
 	if s.collections == nil || viewer <= 0 {
 		return nil, "", errors.New("collection unavailable")
 	}
@@ -26,7 +26,23 @@ func (s *Service) Collection(ctx context.Context, viewer int64, kind, q, token s
 	if err != nil || legacy || (cursor != nil && (cursor.Collection != kind || cursor.ClipID <= 0 || cursor.PublishedAt.IsZero())) {
 		return nil, "", domfeed.ErrInvalidCursor
 	}
-	ids, next, err := s.collections.CollectionIDs(ctx, viewer, kind, q, cursor)
+	var since *time.Time
+	if days > 0 {
+		now := time.Now()
+		if cursor != nil {
+			if cursor.SnapshotAt == nil {
+				return nil, "", domfeed.ErrInvalidCursor
+			}
+			now = *cursor.SnapshotAt
+		}
+		start := now.Add(-time.Duration(days) * 24 * time.Hour)
+		since = &start
+	}
+	ids, next, err := s.collections.CollectionIDs(ctx, viewer, kind, q, since, cursor)
+	if next != nil && since != nil {
+		snapshot := since.Add(time.Duration(days) * 24 * time.Hour)
+		next.SnapshotAt = &snapshot
+	}
 	if err != nil {
 		return nil, "", err
 	}

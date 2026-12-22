@@ -183,7 +183,15 @@ func (h *Handler) Collection(c *gin.Context) {
 		fail(c, 400, "未知的作品分类")
 		return
 	}
-	entries, next, err := h.service.Collection(c.Request.Context(), viewer, kind, q, c.Query("cursor"))
+	days := 0
+	if raw := c.Query("days"); raw != "" {
+		if kind != "search" || (raw != "7" && raw != "30") {
+			fail(c, 400, "仅支持搜索最近 7 天或 30 天的作品")
+			return
+		}
+		days, _ = strconv.Atoi(raw)
+	}
+	entries, next, err := h.service.Collection(c.Request.Context(), viewer, kind, q, c.Query("cursor"), days)
 	if err != nil {
 		mapError(c, err)
 		return
