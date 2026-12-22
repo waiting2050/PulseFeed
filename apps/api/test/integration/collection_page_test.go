@@ -16,7 +16,7 @@ import (
 func TestCollectionBoundary(t *testing.T) {
 	const viewer int64 = 93881
 	stamp := time.Now().Truncate(time.Second)
-	prefix := uniqueKey("collection-page")
+	prefix := "collection-page" // seedClip appends the schema to the key.
 	repo := feed.New(testDB)
 	var ids []int64
 	defer func() {

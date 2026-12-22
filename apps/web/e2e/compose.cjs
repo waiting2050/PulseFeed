@@ -72,6 +72,13 @@ async function exercise(browser, width) {
     assert.equal(data.active, active)
     assert.equal(data.save_count, Number(active))
   }
+  // Replay the original request after cancellation. Its receipt is historical;
+  // the authoritative state on the next read must still be unsaved.
+  const original = (await put).request()
+  assert.ok(original.headers()['idempotency-key'])
+  const replay = await page.request.fetch(original)
+  assert.equal(replay.status(), 200)
+  assert.equal((await replay.json()).data.active, true)
   // Fetch fresh server state, bypassing browser timeline restoration.
   const fresh = page.waitForResponse(r => r.url().includes('/api/feed?') && r.url().includes('scene=following'))
   await page.locator('.pf-feed-refresh').click()
@@ -93,6 +100,8 @@ async function exercise(browser, width) {
     const result = await response
     assert.equal(result.status(), 200)
     const { data } = await result.json()
+    if (name === '收藏') assert.ok(!data.items.some(row => row.clip_id === done.moon))
+    if (name === '观看历史') assert.ok(data.items.length > 0)
     if (name === '点赞') assert.ok(data.items.some(row => row.clip_id === done.moon && row.liked))
   }
   // Publish last, after both widths have verified the same three seeded clips.

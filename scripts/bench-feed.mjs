@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks'
 import { setTimeout as sleep } from 'node:timers/promises'
 
 const usage = `Usage: node scripts/bench-feed.mjs [--port=18090] [--stages=30:5,60:10]
+Use --expect-ids=3,2,1 to require an exact ordered page on a fixed dataset.
 Read-only Latest Feed load test on 127.0.0.1. Each stage is QPS:seconds.
 Use --concurrency=100:10,500:10,1000:10 instead of --stages for clients:seconds.`
 if (process.argv.length === 3 && process.argv[2] === '--help') {
@@ -13,13 +14,20 @@ if (process.argv.length === 3 && process.argv[2] === '--help') {
 const options = { port: process.env.API_PORT ?? '8090', stages: '30:5,60:10' }
 const seen = new Set()
 for (const arg of process.argv.slice(2)) {
-  const match = /^--(port|stages|concurrency)=(.+)$/.exec(arg)
+  const match = /^--(port|stages|concurrency|expect-ids)=(.+)$/.exec(arg)
   if (!match || seen.has(match[1])) {
     console.error(usage)
     process.exit(2)
   }
   seen.add(match[1])
   options[match[1]] = match[2]
+}
+
+const expected = options['expect-ids']?.split(',')
+if (expected && (expected.length > 20 || new Set(expected).size !== expected.length ||
+    expected.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))))) {
+  console.error('Expected 1–20 unique positive clip IDs in display order.')
+  process.exit(2)
 }
 
 const port = Number(options.port)
@@ -77,12 +85,13 @@ async function latest() {
       const items = data?.items
       ok = code === 0 && Array.isArray(items) && items.length > 0 &&
         items.every(item => item?.clip_id) &&
-        new Set(items.map(item => item.clip_id)).size === items.length
+        new Set(items.map(item => item.clip_id)).size === items.length &&
+        (!expected || (items.length === expected.length && items.every((item, i) => String(item.clip_id) === expected[i])))
     } catch {
       // Treat malformed JSON as a failed request even if HTTP returned 200.
     }
   }
-  return { ...result, ok }
+  return { ...result, ok, status: !ok && result.status === 200 ? 'invalid_page' : result.status }
 }
 
 async function metrics() {
@@ -176,7 +185,7 @@ try {
     if (runs.length < stages.length) await sleep(2000)
   }
   console.log(JSON.stringify({
-    origin, path, node: process.version, platform: process.platform, warmupRequests: 10,
+    origin, path, expectedIds: expected, node: process.version, platform: process.platform, warmupRequests: 10,
     notes: 'Repeated first-page reads; percentiles include successful HTTP requests only. Prometheus counters can include other traffic.',
     runs,
   }, null, 2))
