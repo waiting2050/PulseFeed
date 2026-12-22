@@ -93,6 +93,9 @@ async function exercise(browser, width) {
   await page.fill('.pf-find input', '星湖')
   await page.click('.pf-find button')
   await page.locator('.pf-profile-clip').getByText('月光下的星湖').waitFor()
+  const filtered = page.waitForResponse(r => r.url().includes('/users/me/collection?') && new URL(r.url()).searchParams.get('days') === '7')
+  await page.getByRole('button', { name: '近 7 天' }).click()
+  assert.equal((await filtered).status(), 200)
   await page.click('.pf-avatar-btn')
   for (const name of ['点赞', '收藏', '观看历史']) {
     const response = page.waitForResponse(r => r.url().includes('/users/me/collection?'))

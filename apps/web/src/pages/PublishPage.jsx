@@ -8,6 +8,7 @@ import { api, newClientId } from '../lib/api.js'
 import { formatFileSize } from '../lib/format.js'
 
 const STAGE_LABELS = {
+  capturing: '正在截取封面…',
   uploading: '正在上传素材…',
   cover: '正在上传封面…',
   creating: '正在创建内容…',
@@ -120,6 +121,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
     }
     setError('')
     setNotice('')
+    setFrameReady(false)
     setPreviewFailed(false)
     setFile(picked)
   }
@@ -135,6 +137,28 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
     }
     setError('')
     setCover(picked)
+  }
+
+  const [frameReady, setFrameReady] = useState(false)
+
+  function captureCover() {
+    const video = previewRef.current
+    if (!video || video.readyState < 2 || !video.videoWidth || submitting) return
+    video.pause()
+    const canvas = document.createElement('canvas')
+    const scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight))
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale))
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale))
+    const context = canvas.getContext('2d')
+    if (!context) return setError('截帧不可用，请选择封面图片')
+    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    setStage('capturing')
+    canvas.toBlob(blob => {
+      setStage('')
+      if (!blob) return setError('无法保存截图，请选择其他画面')
+      setError('')
+      setCover(new File([blob], '视频截帧.jpg', { type: 'image/jpeg' }))
+    }, 'image/jpeg', 0.9)
   }
 
   async function handleSubmit(event) {
@@ -158,7 +182,7 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
       return
     }
 
-    if (activeUpload.current) return
+    if (submitting || activeUpload.current) return
     const controller = new AbortController()
     const { signal } = controller
     activeUpload.current = controller
@@ -225,7 +249,11 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
           <h2>视频素材</h2>
           {videoPreview && !previewFailed && (
             <video ref={previewRef} className="pf-preview" src={videoPreview} controls playsInline
-              preload="auto" onError={() => setPreviewFailed(true)} />
+              preload="auto" onLoadedData={() => setFrameReady(true)} onError={() => setPreviewFailed(true)} />
+          )}
+          {videoPreview && !previewFailed && (
+            <button type="button" className="pf-ghost-btn pf-capture" disabled={!frameReady || submitting}
+              onClick={captureCover}>截取当前画面作封面</button>
           )}
           {previewFailed && file && <p role="status">当前浏览器无法预览这个视频，请检查文件格式。</p>}
           <label className="pf-file pf-drop" data-drag={dragging} data-picked={!!file}
@@ -253,6 +281,21 @@ export default function PublishPage({ feedOwner, onCreated, onPublished }) {
         </div>
         <div className="pf-form-card pf-copy">
           <h2>作品信息</h2>
+          {(file || cover || title || description) && (
+            <div className="pf-draft-note">
+              <span>本标签页内保留草稿，刷新后清除</span>
+              <button type="button" disabled={submitting} onClick={() => {
+                if (!window.confirm('清除本页文案和所选素材？已发布的作品不受影响。')) return
+                session.pending = null
+                setTitle('')
+                setDescription('')
+                setFile(null)
+                setCover(null)
+                setNotice('')
+                setError('')
+              }}>清空草稿</button>
+            </div>
+          )}
           <div className="pf-field">
             <label htmlFor="pf-publish-title-input">标题</label>
             <input

@@ -11,8 +11,8 @@ export function saveLibrary(key, list) {
   remember(key, list)
 }
 
-export function readLibrary({ kind, q, userId }, cursor = '') {
-  if (kind !== 'posts') return api.collection(kind, q, cursor)
+export function readLibrary({ kind, q, userId, days }, cursor = '') {
+  if (kind !== 'posts') return api.collection(kind, q, cursor, days)
   const options = { limit: 12, cursor }
   return userId ? api.userClips(userId, options) : api.myClips(options)
 }

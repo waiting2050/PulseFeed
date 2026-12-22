@@ -211,3 +211,47 @@
 .pf-collection-more { display: block; margin: 24px auto; }
 .pf-profile-clip-title mark { background: transparent; color: var(--brand); }
 .pf-upload-meter { display: block; width: 100%; height: 8px; margin: 8px 0; accent-color: var(--brand); }
+
+.pf-draft-note, .pf-search-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pf-draft-note { justify-content: space-between; color: var(--text-3); font-size: 13px; }
+.pf-draft-note button { color: var(--cyan); background: transparent; border: 0; cursor: pointer; }
+.pf-search-options button {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-1);
+  color: var(--text-2);
+  border-radius: 22px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pf-search-options button:hover { color: var(--text-1); border-color: var(--line-strong); }
+.pf-search-options [aria-pressed=true] { color: var(--cyan); background: #143636; }
+.pf-capture { width: 100%; }
+.pf-shortcuts { font-size: 12px; color: var(--text-3); }
+.pf-seek-preview, .pf-pip-warning {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 44px;
+  background: #101116f5;
+  color: white;
+  text-align: center;
+  border: 1px solid #ffffff45;
+  box-shadow: var(--shadow-md);
+  padding: 4px 8px;
+  border-radius: 9px;
+  font-size: 12px;
+  z-index: 5;
+}
+.pf-seek-preview { pointer-events: none; padding: 3px; }
+.pf-seek-preview video:not([hidden]) { display: block; width: 136px; height: 78px; object-fit: contain; margin-bottom: 3px; }
+@media (max-width: 900px), (pointer: coarse) { .pf-shortcuts { display: none; } }
+@media (max-width: 390px) { .pf-search-options button { padding-inline: 11px; } }

@@ -218,6 +218,7 @@ export default function DetailSheet({ item, feedOwner, scene, continuous, setCon
               ))}
             </div>
           )}
+          <span className="pf-shortcuts">↑ ↓ 切换　空格播放　Esc 关闭</span>
           <button type="button" className="pf-icon-btn" onClick={() => guard.current() && onClose()} aria-label="关闭详情">
             <Icon name="close" size={20} />
           </button>

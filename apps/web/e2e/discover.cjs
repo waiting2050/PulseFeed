@@ -156,6 +156,13 @@ async function check(browser, width) {
     })
     await page.goto('http://127.0.0.1:15173/publish')
     await page.locator('#pf-publish-file').setInputFiles(resolve('../../scripts/demo/dawn.mp4'))
+    await page.click('.pf-capture')
+    await page.getByText('视频截帧.jpg').waitFor()
+    if (width === 1440) {
+      await page.fill('#pf-publish-title-input', '晨光穿过山谷')
+      await page.mouse.move(0, 0)
+      await page.screenshot({ path: 'previews/publish-frame.jpg', quality: 90 })
+    }
     await page.locator('#pf-publish-cover').setInputFiles(resolve('../../scripts/demo/dusk.jpg'))
     await page.locator('#pf-publish-title-input').fill('山谷日出')
     const submit = page.locator('.pf-form-actions button[type=submit]')
@@ -309,6 +316,10 @@ async function checkLibrary(browser, width) {
     let data = { items: [] }
     if (pathname.endsWith('/users/me')) data = { user_id: 900, nickname: '小林', bio: '走过山川，记录光影。' }
     if (pathname.endsWith('/relation')) data = { following_count: 12, follower_count: 36 }
+    if (pathname.endsWith('/users/me/clips')) data = {
+      items: Array.from({ length: 24 }, (_, i) => ({ ...items[i % 3], clip_id: 200 + i })),
+    }
+    if (pathname.endsWith('/clips/220')) data = { ...items[2], clip_id: 220 }
     if (pathname.endsWith('/feed')) data = { items }
     if (pathname.endsWith('/clip-play-events')) events.push(route.request().postDataJSON())
     if (pathname.endsWith('/collection')) {
@@ -330,6 +341,11 @@ async function checkLibrary(browser, width) {
     await page.screenshot({ path: 'previews/' + name + '-' + width + '.jpg', quality: 90, type: 'jpeg' })
   }
   await page.goto('http://127.0.0.1:15173/me')
+  await page.locator('.pf-profile-clip').nth(20).click()
+  await page.waitForSelector('.pf-sheet')
+  await page.goBack()
+  await page.locator('.pf-profile-clip').nth(20).waitFor()
+  await page.waitForFunction(() => window.scrollY > 0)
   await page.locator('.pf-library').getByText('收藏').click()
   await page.locator('.pf-profile-clip').nth(2).waitFor()
   await capture('library')
@@ -354,6 +370,12 @@ async function checkLibrary(browser, width) {
   await page.fill('.pf-find input', '星湖')
   await page.click('.pf-find button')
   await page.locator('.pf-profile-clip-title mark').waitFor()
+  const week = page.waitForRequest(r => r.url().includes('/collection?') && new URL(r.url()).searchParams.get('days') === '7')
+  await page.getByRole('button', { name: '近 7 天' }).click()
+  await week
+  await page.locator('.pf-profile-clip-title mark').waitFor()
+  await capture('search')
+  await page.locator('.pf-profile-clip-title mark').waitFor()
   await page.click('.pf-profile-clip')
   await page.fill('#pf-comment-input', '晚风')
   await page.goBack()
@@ -362,6 +384,10 @@ async function checkLibrary(browser, width) {
   await page.fill('#pf-comment-input', '')
   await page.keyboard.press('Escape')
   await page.waitForSelector('.pf-find')
+  await page.getByRole('button', { name: '搜索作品', exact: true }).click()
+  await page.locator('.pf-search-options').getByText('星湖').waitFor()
+  await page.getByText('清空记录').click()
+  assert.equal(await page.locator('.pf-search-options button').count(), 0)
   await page.click('[data-tab="messages"]')
   await page.click('.pf-message:not(.pf-message-skeleton)')
   await page.waitForSelector('.pf-sheet video')
@@ -369,6 +395,12 @@ async function checkLibrary(browser, width) {
   await page.getByText('沉浸', { exact: true }).click()
   assert.equal(await page.locator('.pf-sheet-info').isVisible(), false)
   await page.getByText('显示详情', { exact: true }).click()
+  if (width === 1440) {
+    await page.hover('.pf-sheet .pf-player-seek')
+    await page.waitForFunction(() => document.querySelector('.pf-seek-preview video')?.readyState >= 2)
+    await page.mouse.move(0, 0)
+    await page.waitForSelector('.pf-seek-preview', { state: 'hidden' })
+  }
   await capture('watch')
   await page.getByText('连播', { exact: true }).click()
   await page.waitForURL('**/clip/30?**')
