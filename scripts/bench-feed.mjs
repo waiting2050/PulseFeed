@@ -42,6 +42,7 @@ function validStage({ clients, qps, seconds }) {
   return load >= 1 && load <= (closed ? 1000 : 250) && seconds >= 1 && seconds <= 60
 }
 if (!/^\d+$/.test(options.port) || port < 1 || port > 65535 ||
+    !/^\d+$/.test(options['metrics-port'] ?? options.port) || metricsPort < 1 || metricsPort > 65535 ||
     (closed && seen.has('stages')) || stages.length > 6 || !stages.every(validStage)) {
   console.error('Use port 1–65535 and at most six stages of 1–250 QPS or 1–1000 clients for 1–60 seconds.')
   process.exit(2)
